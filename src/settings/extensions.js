@@ -119,7 +119,7 @@ export async function runExploreSource(id, { mode = 'leisure', query = '', inter
   let onAbort;
   try {
     const res = await Promise.race([
-      Promise.resolve().then(() => { signal.throwIfAborted(); return entry.browse({ mode, query, interest, now, signal }); }),
+      Promise.resolve().then(() => { signal.throwIfAborted(); return entry.browse({ mode, query, interest, now, signal }); }).catch(() => null),
       new Promise((resolve) => {
         onAbort = () => resolve(null);
         signal.addEventListener('abort', onAbort, { once: true });

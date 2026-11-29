@@ -500,14 +500,16 @@ export function registerPluginHttpRoutes({
                 if (route === '/exploration/feedback' && ['change', 'pause'].includes(body.action)) {
                   const avoid = explorationFeedbackHints(cfg, explorationStatus(loadExploration(), loadPersona({ cfg }))).avoid;
                   const clearNext = Boolean(cfg.exploration?.nextTopic && topicInExplorationFeedback(cfg.exploration.nextTopic, avoid));
-                  const clearInterest = Boolean(cfg.exploration?.interest && topicInExplorationFeedback(cfg.exploration.interest, avoid));
-                  if (clearNext || clearInterest) {
+                  const interestItems = String(cfg.exploration?.interest || '').split(/[\r\n;；、,，]+/u).map((s) => s.trim()).filter(Boolean);
+                  const keptInterest = interestItems.filter((item) => !topicInExplorationFeedback(item, avoid));
+                  const interestChanged = interestItems.length > 0 && keptInterest.length !== interestItems.length;
+                  if (clearNext || interestChanged) {
                     saveConfig({
                       ...cfg,
                       exploration: {
                         ...cfg.exploration,
                         ...(clearNext ? { nextTopic: '' } : {}),
-                        ...(clearInterest ? { interest: '' } : {}),
+                        ...(interestChanged ? { interest: keptInterest.join('\n') } : {}),
                       },
                     });
                   }

@@ -104,13 +104,20 @@ export async function tickDueAgreement({ active = () => true, send = sendChatRou
   const startedAt = Date.now();
   if (!checked.ok || !permits(cfg, startedAt, loadState()) || !claimAgreement(item.id, cfg, startedAt, source)) return null;
   let dispatchStarted = false;
-  const result = await send({ cfg, to: peer, text, source: 'companion', dryRun: false, now: startedAt, split: { enabled: false },
-    timeoutMs: cfg.send?.timeoutMs, canDispatch() {
-      const fresh = loadConfig();
-      const at = Date.now();
-      dispatchStarted = agreementStillClaimed(item.id, fresh, at, source) && permits(fresh, at, loadState(), startedAt);
-      return dispatchStarted;
-    } });
+  let result;
+  try {
+    result = await send({ cfg, to: peer, text, source: 'companion', dryRun: false, now: startedAt, split: { enabled: false },
+      timeoutMs: cfg.send?.timeoutMs, canDispatch() {
+        const fresh = loadConfig();
+        const at = Date.now();
+        dispatchStarted = agreementStillClaimed(item.id, fresh, at, source) && permits(fresh, at, loadState(), startedAt);
+        return dispatchStarted;
+      } });
+  } catch {
+    if (dispatchStarted) markAgreementSent(item.id, cfg, Date.now());
+    else releaseAgreement(item.id, cfg, Date.now());
+    return { ok: false, reason: 'SEND_FAILED' };
+  }
   // Reopen only when the transport never started. An unknown send result must not become a duplicate.
   if (!dispatchStarted || result?.dryRun) {
     releaseAgreement(item.id, cfg, Date.now());

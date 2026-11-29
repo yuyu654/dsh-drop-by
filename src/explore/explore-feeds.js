@@ -26,7 +26,7 @@ const cleanText = (s, max = 240) =>
 function isPublicHttpUrl(raw) {
   try {
     const u = new URL(String(raw || '').trim());
-    if (!['http:', 'https:'].includes(u.protocol) || u.username || u.password) return false;
+    if (!['http:', 'https:'].includes(u.protocol) || u.username || u.password || u.port) return false;
     if (!/^(?:[a-z0-9-]+\.)+[a-z]{2,}$/i.test(u.hostname)) return false;
     if (/\.(?:localhost|local|internal|test|invalid)$/i.test(u.hostname)) return false;
     return true;
@@ -92,11 +92,36 @@ export function parseRssUrlList(raw) {
     .slice(0, 6);
 }
 
+async function safeFetch(url, { signal, fetchImpl = globalThis.fetch, headers = {} } = {}) {
+  if (typeof fetchImpl !== 'function' || !isPublicHttpUrl(url)) return null;
+  let current = url;
+  for (let hop = 0; hop < 4; hop += 1) {
+    const res = await fetchImpl(current, {
+      signal,
+      redirect: 'manual',
+      headers,
+    });
+    if (!res) return null;
+    if (res.url && !isPublicHttpUrl(res.url)) return null;
+    const status = Number(res.status) || 0;
+    if (status >= 300 && status < 400) {
+      const loc = res.headers?.get?.('location');
+      if (!loc) return null;
+      let next;
+      try { next = new URL(loc, current).href; } catch { return null; }
+      if (!isPublicHttpUrl(next)) return null;
+      current = next;
+      continue;
+    }
+    return res;
+  }
+  return null;
+}
+
 async function fetchJson(url, { signal, fetchImpl = globalThis.fetch, headers = {} } = {}) {
-  if (typeof fetchImpl !== 'function') return null;
-  const res = await fetchImpl(url, {
+  const res = await safeFetch(url, {
     signal,
-    redirect: 'follow',
+    fetchImpl,
     headers: {
       'User-Agent': 'dsh-drop-by/0.1 (structured-explore-feed)',
       Accept: 'application/json, text/plain, */*',
@@ -121,9 +146,9 @@ export function createBuiltinExploreSources({ getConfig, fetchImpl = globalThis.
       const all = [];
       for (const url of urls.slice(0, 3)) {
         try {
-          const res = await fetchImpl(url, {
+          const res = await safeFetch(url, {
             signal,
-            redirect: 'follow',
+            fetchImpl,
             headers: { 'User-Agent': 'dsh-drop-by/0.1 (rss-reader)', Accept: 'application/rss+xml, application/atom+xml, text/xml, */*' },
           });
           if (!res?.ok) continue;

@@ -74,9 +74,19 @@ export async function tickQqContinuation({ candidate, read, generate, active }) 
   const r = await runQqContinuation({
     candidate, read, allowed, generate, cfg, tone, characterWindDown: windDown,
     async deliver(text) {
+      const dispatchCfg = loadConfig();
       const sent = dryRun ? null : await sendChatRound({
-        cfg, to, text, dryRun: false, split: { enabled: false }, source: 'continuation', timeoutMs: cfg.send?.timeoutMs,
-        canDispatch: () => !characterRestAt(loadConfig()).asleep && topicPreferenceMode(loadState(), { slot: 'qqContinuation' }) !== 'mute_less',
+        cfg: dispatchCfg, to, text, dryRun: false, split: { enabled: false }, source: 'continuation', timeoutMs: dispatchCfg.send?.timeoutMs,
+        canDispatch: () => {
+          if (!allowed()) return false;
+          if (typeof read === 'function') {
+            const latest = read();
+            if (!latest || latest.incoming?.at !== candidate.incoming?.at || latest.outgoing?.firstAt !== candidate.outgoing?.firstAt) {
+              return false;
+            }
+          }
+          return true;
+        },
       });
       const reason = dryRun ? 'DRY_RUN' : sent.dryRun ? 'SEND_DISABLED' : sent.reason || (sent.ok ? 'SEND' : 'SEND_FAILED');
       return { text, sent, reason };

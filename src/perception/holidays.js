@@ -58,7 +58,10 @@ export function holidaySets(cfg = {}) {
   const cached = cachedSets(cfg);
   for (const d of cached.off) off.add(d);
   for (const d of cached.work) work.add(d);
-  for (const d of list(cfg?.content?.holidays)) off.add(d);
+  for (const d of list(cfg?.content?.holidays)) {
+    off.add(d);
+    work.delete(d);
+  }
   for (const d of list(cfg?.content?.workdays)) work.add(d);
   for (const d of work) off.delete(d);
   return { off, work };

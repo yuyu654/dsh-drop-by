@@ -150,7 +150,7 @@ export async function switchToQq(binding, call, { cfg, openSession, commit = () 
       qqBinding: result?.binding || target,
       ...(createdForQq ? { preparedSessionId: '' } : {}),
     };
-    await commit(savedPeer && !createdForQq ? undefined : nextBinding);
+    await commit(nextBinding);
     if (createdForQq) return [`已自动新建共用会话 ${sessionId.slice(0, 8)} 并绑定到 QQ。`];
     return savedPeer ? [] : [`已将 QQ 自动绑定到共用会话 ${sessionId.slice(0, 8)}。`];
   } catch (error) {

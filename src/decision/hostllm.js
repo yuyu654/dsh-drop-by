@@ -345,8 +345,9 @@ export function makeHostLlm(ctx, { cfg, log = () => {}, forExploration = false }
   // 默认上限放宽到 2048：带思考/reasoning 的模型（如 deepseek-v4.1-flash）会把推理过程也计入 maxTokens，
   // 1024 仍容易在正文吐出前就被 max-tokens 截断从而白白触发重试。
   const maxTokens = Math.max(32, Number(cfg?.content?.llm?.maxTokens) || 2048);
-  const temperature = Number.isFinite(Number(cfg?.content?.llm?.temperature))
-    ? Number(cfg.content.llm.temperature)
+  const rawTemp = cfg?.content?.llm?.temperature;
+  const temperature = rawTemp !== undefined && rawTemp !== null && rawTemp !== '' && Number.isFinite(Number(rawTemp))
+    ? Number(rawTemp)
     : 0.85;
 
   // 一次尝试：失败就地返回结果，重试由下面的 generate() 统一做。

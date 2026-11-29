@@ -303,11 +303,12 @@ export function nextCourse(text, now, tz, opts = {}) {
   const mins = minutesOfDayOf(now, tz);
   const day = dayKey(now, tz);
   const all = parseAgenda(text, opts).filter((c) => courseEnabled(c, opts.off));
+  const baseWd = weekdayOf(now, tz);
   let best = null;
   for (let i = 0; i < 8; i += 1) {
     const ts = now + i * DAY;
     const wd = weekdayOf(ts, tz);
-    const week = Number.isFinite(opts.week) ? opts.week + i : currentWeek(ts, tz, opts.termStart);
+    const week = Number.isFinite(opts.week) ? opts.week + Math.floor((baseWd - 1 + i) / 7) : currentWeek(ts, tz, opts.termStart);
     for (const c of all.filter((x) => x.weekday === wd && courseApplies(x, week))) {
       const start = i === 0 ? c.fromMin : i * 1440 + c.fromMin;
       if (i === 0 && c.fromMin <= mins) continue; // 今天这节课已经开始了

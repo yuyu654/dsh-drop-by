@@ -7,7 +7,8 @@ import path from 'node:path';
 import { LATEST_PATH } from '../perception/fishmail.js';
 import { dshHome } from '../settings/detect.js';
 import { bridgeLastIn, bridgeLastOut, recentTurns } from '../chat/outbound.js';
-import { chatPeer } from '../channels/external.js';
+import { activeChatChannel, chatPeer } from '../channels/external.js';
+import { followUpAgreementCandidate } from '../chat/agreements.js';
 import { douyinPrimary, douyinPeer, readDouyinState } from '../channels/douyin-im.js';
 import { internalPrimary, internalSessionId, readInternalState } from '../channels/internal.js';
 import { agoSec, dayKey } from '../settings/time.js';
@@ -279,6 +280,9 @@ export function buildContext({ cfg, now, st, ch, sys, tz }) {
     dialogueTurns: recentTurns({ limit: 6, cfg }),
     fish,
     myExploration: explorationProgress(exploration, persona, now, cfg?.exploration),
+    followUpAgreement: cfg?.agreements?.enabled === true
+      ? followUpAgreementCandidate(cfg, now, { channel: activeChatChannel(cfg), peer: chatPeer(cfg) })
+      : null,
     ...(() => {
       const mem = readSelfMemory(tz, 8, now);
       const avoid = explorationFeedbackHints(cfg, explorationStatus(exploration, persona), now).avoid;

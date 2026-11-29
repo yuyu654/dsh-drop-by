@@ -86,8 +86,8 @@ function sourceHash() {
 
 function ensureCompiled({ force = false } = {}) {
   if (process.platform !== 'win32') return Promise.resolve('');
-  const myGen = ++cleanupGen;
   if (compilePromise && !force) return compilePromise;
+  const myGen = ++cleanupGen;
   compilePromise = new Promise((resolve) => {
     try {
       if (!fs.existsSync(CS_SOURCE)) { resolve(''); return; }
@@ -141,7 +141,8 @@ function ensureCompiled({ force = false } = {}) {
               return;
             }
             // 文件可能被已有进程占用，直接用编译产物或已有 exe
-            resolve(fs.existsSync(exePath) ? exePath : tmpExe);
+            helperExe = fs.existsSync(exePath) ? exePath : tmpExe;
+            resolve(helperExe);
           }
         },
       );

@@ -402,6 +402,7 @@ export async function openCdpTab({ port = 9223, autostart = false, scriptPath = 
       const hasRatio = rawRatio !== null && Number.isFinite(rawRatio);
       const ratio = hasRatio ? Math.min(1, Math.max(0, rawRatio)) : null;
       const delta = direction === 'up' ? -720 : 720;
+      blockedDocument = '';
       const evalRes = await send('Runtime.evaluate', {
         returnByValue: true,
         expression: `(() => {
@@ -467,7 +468,8 @@ export async function openCdpTab({ port = 9223, autostart = false, scriptPath = 
       }
       await delay(1000, undefined, { signal });
       const view = await snapshot();
-      return !allowDocumentUrl || allowDocumentUrl(view.url) ? view : null;
+      if (!allowDocumentUrl || (view && allowDocumentUrl(view.url))) return view;
+      return blockedDocument ? { blockedDocument, title: view?.title || '' } : null;
     },
     async refreshSnapshot() {
       await delay(1200, undefined, { signal });
@@ -477,6 +479,7 @@ export async function openCdpTab({ port = 9223, autostart = false, scriptPath = 
     async clickText(targetText) {
       const needle = String(targetText || '').trim().slice(0, 40);
       if (!needle) return null;
+      blockedDocument = '';
       const evalRes = await send('Runtime.evaluate', {
         returnByValue: true,
         expression: `(() => {
@@ -498,7 +501,8 @@ export async function openCdpTab({ port = 9223, autostart = false, scriptPath = 
       if (!evalRes?.result?.value) return null;
       await delay(1800, undefined, { signal });
       const view = await snapshot();
-      return !allowDocumentUrl || allowDocumentUrl(view.url) ? view : null;
+      if (!allowDocumentUrl || (view && allowDocumentUrl(view.url))) return view;
+      return blockedDocument ? { blockedDocument, title: view?.title || '' } : null;
     },
     async show(url) {
       if (!isPublicUrl(url) || allowDocumentUrl) return false;
@@ -723,6 +727,17 @@ export async function runBrowserExploreLoop({
   let lastQuery = initialQuery;
   let stepsUsed = 0;
 
+  const applyView = (view, sawImage = false) => {
+    const windowed = Array.isArray(view.allLinks) && view.allLinks.length
+      ? selectRelevantLinks(view.allLinks, { currentUrl: view.url, allowDocumentUrl, memoryHint, maxLinks: 24 })
+      : null;
+    return {
+      ...view,
+      ...(windowed ? { links: windowed.links, allLinks: windowed.allLinks, totalLinks: windowed.totalLinks } : {}),
+      sawImage,
+    };
+  };
+
   const recordSource = (entry) => {
     if (!entry?.url || (allowDocumentUrl && !allowDocumentUrl(entry.url))) return;
     const idx = collected.findIndex((s) => s.url === entry.url);
@@ -768,7 +783,7 @@ export async function runBrowserExploreLoop({
         '- {"action":"scroll","direction":"down"}（向下/向上翻一屏；也可传 "direction":"top" 回到开头第1页，或传 "ratio":0.4 一步滑到上次看到的百分比位置）',
         '- {"action":"look","prompt":"想重点看清画面里的什么"}（把当前页面截图/漫画图片发给识图模型阅读）',
         '- {"action":"done","summary":"本轮在网站里实际看到的收获（详细概括人物、对白与情节，3-6句）"}（读够连贯情节再收尾，别只看零散一两格就结束）',
-        '看漫画/长文阅读页时：若刚打开就落在中间位置且没有对应进度记录，先用 {"action":"scroll","direction":"top"} 回到开头，再顺着连续向下滚动并调用 look 看 3–6 屏，确保连贯读懂人物、对白与情节。',
+        '看漫画/长文阅读页时：若刚打开就落在中间位置且没有对应进度记录，先用 {"action":"scroll","direction":"top"} 回到开头，再顺着连续向下滚动并调用 look 看 3–6 屏，确保连贯读懂人物、对白与情节；若上次探索记忆已显示读到当前话/章末尾（如末尾页或 ≥90%），优先点击「下一话/下一章」或回目录找下一话继续，不要再对已读完的同一话 scroll 到 top 重头重读。',
         '注意：漫画阅读页的 text 通常只有工具栏和页码（如「26 45P 显示工具栏」），画面内容全在截屏里；只要 hasScreenshot=true 且 blankCanvas=false，就必须调用 look 识图读画格，不要把短 text 误判成「正文没展开」。',
         pinnedTopic || interest ? `本轮目标：${pinnedTopic || interest}。若指定了具体作品，只看该作品，不要偏题。` : '',
         memoryHint ? `上次探索记忆（请顺着上次进度继续往下看，避免重复停留在已看过的内容）：\n${memoryHint}` : '',
@@ -790,7 +805,7 @@ export async function runBrowserExploreLoop({
         }),
       ].filter(Boolean).join('\n');
 
-      const reply = await generate({ prompt: stepPrompt, timeoutMs: 30_000, minOutputTokens: 1024 });
+      const reply = await generate({ prompt: stepPrompt, timeoutMs: 30_000, minOutputTokens: 1024, reasoningEffort: 'low', tag: 'explore-browser-step' });
       const cmd = reply?.ok ? parseStepJson(reply.text) : null;
       if (!cmd || !cmd.action || cmd.action === 'done') {
         if (cmd?.summary && currentView?.url && (!allowDocumentUrl || currentView.text || currentView.sawImage)) {
@@ -838,14 +853,7 @@ export async function runBrowserExploreLoop({
               content: '请在 DSH 打开来源链接并登录。' }], query: lastQuery, stepsUsed };
           }
           if (view && (!allowDocumentUrl || allowDocumentUrl(view.url))) {
-            const windowed = Array.isArray(view.allLinks) && view.allLinks.length
-              ? selectRelevantLinks(view.allLinks, { currentUrl: view.url, allowDocumentUrl, memoryHint, maxLinks: 24 })
-              : null;
-            currentView = {
-              ...view,
-              ...(windowed ? { links: windowed.links, allLinks: windowed.allLinks, totalLinks: windowed.totalLinks } : {}),
-              sawImage: false,
-            };
+            currentView = applyView(view, false);
             if (view.text) recordSource({ url: view.url || pub.href, title: view.title || pub.href, evidence: '网页正文', content: view.text });
             trace.push({ step, action: cmd.action, url: view.url || pub.href, title: view.title, textChars: view.text.length, linksCount: currentView.links.length, totalLinks: currentView.totalLinks || currentView.links.length });
             continue;
@@ -897,15 +905,21 @@ export async function runBrowserExploreLoop({
         }
         calls.push('browser:click_text');
         const view = await tab.clickText(targetText).catch(() => null);
-        if (view) {
-          const windowed = Array.isArray(view.allLinks) && view.allLinks.length
-            ? selectRelevantLinks(view.allLinks, { currentUrl: view.url, allowDocumentUrl, memoryHint, maxLinks: 24 })
-            : null;
-          currentView = {
-            ...view,
-            ...(windowed ? { links: windowed.links, allLinks: windowed.allLinks, totalLinks: windowed.totalLinks } : {}),
-            sawImage: false,
+        signal?.throwIfAborted();
+        if (allowDocumentUrl && (isLoginPage(view?.blockedDocument) || isLoginPage(view?.url))) {
+          return {
+            sources: [{
+              url: currentView?.url || view?.blockedDocument || '',
+              title: view?.title || currentView?.title || pinnedTopic,
+              evidence: '需要登录',
+              content: '请在 DSH 打开来源链接并登录。',
+            }],
+            query: lastQuery,
+            stepsUsed,
           };
+        }
+        if (view && (!allowDocumentUrl || allowDocumentUrl(view.url))) {
+          currentView = applyView(view, false);
           if (view.text) recordSource({ url: view.url, title: view.title || view.url, evidence: '网页正文', content: view.text });
           trace.push({ step, action: 'click_text', text: targetText, url: view.url, linksCount: currentView.links.length });
         } else {
@@ -924,8 +938,21 @@ export async function runBrowserExploreLoop({
           ? { ratio: Number(cmd.ratio), direction: cmd.direction }
           : (cmd.direction === 'up' || cmd.direction === 'top' || cmd.direction === 'bottom' ? cmd.direction : 'down');
         const view = await tab.scroll(scrollArg).catch(() => null);
-        if (view) {
-          currentView = { ...view, sawImage: currentView.sawImage };
+        signal?.throwIfAborted();
+        if (allowDocumentUrl && (isLoginPage(view?.blockedDocument) || isLoginPage(view?.url))) {
+          return {
+            sources: [{
+              url: currentView?.url || view?.blockedDocument || '',
+              title: view?.title || currentView?.title || pinnedTopic,
+              evidence: '需要登录',
+              content: '请在 DSH 打开来源链接并登录。',
+            }],
+            query: lastQuery,
+            stepsUsed,
+          };
+        }
+        if (view && (!allowDocumentUrl || allowDocumentUrl(view.url))) {
+          currentView = applyView(view, currentView.sawImage);
           if (view.text) {
             const prev = collected.find((x) => x.url === view.url);
             const mergedText = prev?.content && !prev.content.includes(view.text.slice(0, 80))
@@ -951,7 +978,8 @@ export async function runBrowserExploreLoop({
         }
         if (currentView.blankCanvas && typeof tab?.refreshSnapshot === 'function') {
           const refreshed = await tab.refreshSnapshot().catch(() => null);
-          if (refreshed) currentView = { ...refreshed, sawImage: currentView.sawImage };
+          signal?.throwIfAborted();
+          if (refreshed) currentView = applyView(refreshed, currentView.sawImage);
         }
         if (currentView.blankCanvas) {
           calls.push('vision:skip_blank');

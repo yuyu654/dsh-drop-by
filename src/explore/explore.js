@@ -210,7 +210,7 @@ export function explorationShare(state, persona, now = Date.now(), timing) {
 function evidenceOf(source) {
   const evidence = source?.evidence;
   if (evidence === '网页正文' || evidence === '网页画面') return evidence;
-  if (evidence === '外部扩展资料' || evidence === '外部工具结果') return evidence;
+  if (evidence === '外部扩展资料' || evidence === '外部工具结果' || evidence === 'RSS订阅摘要' || evidence === '公开接口摘要') return evidence;
   if (/^视频画面(?:（前 \d+ 秒分镜）)?$/.test(evidence || '')) return evidence;
   if (evidence === '仅口播' || evidence === '仅字幕或口播转写') return evidence;
   if (evidence === '搜索摘要' || evidence === '仅标题或搜索摘要') return '仅标题或搜索摘要';
@@ -358,7 +358,9 @@ function handleLoginPending({ links, retry, state, previous, persona, now, timin
   const blocked = links.find((source) => source.evidence === '需要登录');
   const loginPending = blocked && links.every((source) => source.evidence === '需要登录');
   if (!loginPending || retry) return false;
-  const site = new URL(blocked.url).hostname;
+  let site = '';
+  try { site = new URL(blocked.url).hostname; } catch { return false; }
+  if (!site) return false;
   const message = `${site} 这页需要登录。有空在 DSH 里打开链接，到网站页面登录一下。`;
   state.candidate = { section: '登录提醒', line: message, chars: message.length, at: now, source: blocked, loginSite: site };
   if (includeMood) state.mood = explorationMood(previous, persona, now, timing);
@@ -617,7 +619,7 @@ export async function exploreRound({ persona, previous, interest = '', focusTopi
     query = guided.query;
     sources = await media.collect(kind, query, { excluded: retry.excluded, excludedUrls: retry.excludedUrls,
       preferredSites: guided.preferredSites });
-    onRetryEvidence?.({ ok: true, foundBody: sources.some((source) => source.evidence === '网页正文') });
+    onRetryEvidence?.({ ok: true, foundBody: sources.some((source) => source.evidence === '网页正文' || source.evidence === '网页画面') });
     outcome = sources.length ? sources.map((source) => source.evidence).join('、') : '没有找到其他可用来源';
   } else if (media) {
     const alternate = prior?.modeStreak >= 2 ? (prior.lastMode === 'leisure' ? 'research' : 'leisure') : null;
@@ -707,7 +709,7 @@ export async function exploreRound({ persona, previous, interest = '', focusTopi
       requestedTopic: pinnedTopic, ...(feedback.prefer ? { recentCuriosity: feedback.prefer } : {}),
       avoidTopics: feedback.avoid, ...(sources.length ? { sources } : {}) }),
   ].join('\n');
-  let reply = retry && !sources.some((source) => source.evidence === '网页正文')
+  let reply = retry && !sources.some((source) => source.evidence === '网页正文' || source.evidence === '网页画面')
     ? { ok: true, text: '{"action":"skip"}' }
     : await generate({ prompt, timeoutMs: timing?.roundTimeoutMs ?? 45_000, minOutputTokens: 2048, reasoningEffort: 'low', tag: 'explore-round' });
   const parseOpts = { allowEmptyNext: Boolean(workTarget), pinnedTopic };
@@ -737,7 +739,8 @@ export async function exploreRound({ persona, previous, interest = '', focusTopi
   const state = baseExplorationState(key, now, old, prior);
   const links = sources.map(({ url, title, evidence }) => ({ url, title, evidence }));
   state.lastRun = { mode, kind, outcome, calls: media?.calls || [],
-    ...(workTarget ? { workScope: { title: workTarget.title, hosts: workTarget.hosts, url: workTarget.url } } : {}), ...(retry ? { alternateSourceRetry: true } : {}), ...(kind === 'web' && query ? { query, sources: links } : {}) };
+    ...(workTarget ? { workScope: { title: workTarget.title, hosts: workTarget.hosts, url: workTarget.url } } : {}), ...(retry ? { alternateSourceRetry: true } : {}),
+    ...((kind === 'web' || kind === 'ext' || kind === 'video') && (query || links.length) ? { ...(query ? { query } : {}), sources: links } : {}) };
   if (handleLoginPending({ links, retry, state, previous, persona, now, timing, includeMood })) {
     return { ok: true, action: 'skip', state };
   }

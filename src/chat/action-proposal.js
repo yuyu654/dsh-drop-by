@@ -100,7 +100,7 @@ export function retryPlan(state, persona) {
   // Only replay a previously issued public search, with evidence that its pages lacked a body.
   if (!lastAt || lastRun?.alternateSourceRetry || mode !== 'research' || kind !== 'web' || !query || typeof query !== 'string' || query.length > 120 ||
       /https?:|[\\/]|@|[\u0000-\u001f]|\d{7,}/iu.test(query) || !Array.isArray(sources) ||
-      !sources.length || sources.some((source) => source.evidence === '网页正文')) return null;
+      !sources.length || sources.some((source) => source.evidence === '网页正文' || source.evidence === '网页画面')) return null;
   const urls = sources.map((source) => publicExplorationUrl(source.url)).filter(Boolean);
   const excluded = urls.map((url) => url.hostname.replace(/^www\./, ''));
   if (!excluded.length) return null;
@@ -279,6 +279,7 @@ export function consumeQqAction({ peer, kind, text, bridgeText, at, cfg = loadCo
 
   const current = availablePlan(cfg, peer, now);
   if (!current || JSON.stringify(current) !== JSON.stringify(pending.action)) return 'stale';
+  if (activeTask || runningCommand) return 'busy';
   const handler = executor;
   const action = { ...current, params: { ...current.params, userGuidance: route.userGuidance || '' } };
   startQqTask({ peer, cfg, now, handler, taskType: 'explore_retry',
@@ -295,10 +296,14 @@ function startQqTask({ peer, cfg, now, handler, run, canReport, command = false,
   let delivery = Promise.resolve();
   const controller = new AbortController();
   const id = `task:${now}:${++taskSeq}`;
+  if (command) runningCommandId = id;
   const channel = activeChatChannel(cfg);
   const clearTaskSlot = () => {
     if (activeTask?.id === id) activeTask = null;
-    if (command && (!activeTask || activeTask.id === id)) runningCommand = false;
+    if (command && runningCommandId === id) {
+      runningCommand = false;
+      runningCommandId = null;
+    }
   };
   const queueReport = (result, interim = false) => {
     delivery = delivery.then(async () => {
@@ -352,6 +357,7 @@ function startQqTask({ peer, cfg, now, handler, run, canReport, command = false,
 }
 
 let runningCommand = false;
+let runningCommandId = null;
 
 /** Recheck after model classification as a newer QQ message may have replaced the marker. */
 export function qqCommandPreflight({ peer, kind, text, bridgeText, at, cfg, internalSession, now = Date.now() }) {
@@ -376,7 +382,7 @@ export function queueQqCommand({ cmd, peer, kind, text, bridgeText, at, cfg, int
   const content = state.content ||= {};
   const key = createHash('sha256').update(String(text || '').trim()).digest('hex');
   const handled = content.handled || [];
-  if (runningCommand) return 'busy';
+  if (runningCommand || activeTask) return 'busy';
   if ((cmd.type === 'explore_query' || cmd.type === 'browse_url') && cfg.exploration?.web !== true) return 'webDisabled';
   content.handled = [...handled, { peer: String(peer), at, channel: activeChatChannel(cfg), commandKey: key }].slice(-50);
   save(state);

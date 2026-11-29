@@ -406,17 +406,25 @@ export function settle(st, herTs, now = Date.now(), herText = '', opts = {}) {
       continue;
     }
     if (p.test === true) {
-      // 测试期：她回了就配一对留着看，但不计入任何统计
-      if (ts > 0 && p.ts < ts && ts - p.ts <= keepMs) {
+      // 测试期：她还没回就先留着等回复；回了就配一对留着看，但不计入任何统计
+      if (!(ts > 0 && p.ts < ts)) {
+        rest.push(p);
+        continue;
+      }
+      if (ts - p.ts <= keepMs) {
         const lat = Math.max(0, Math.round((ts - p.ts) / MIN));
         f.testPairs = [...(Array.isArray(f.testPairs) ? f.testPairs : []), { myDraft: String(p.draft || ''), herReply: String(herText || '').slice(0, DRAFT_MAX), latencyMin: lat, ts: p.ts + lat * MIN }].slice(-PAIRS_MAX);
       }
       continue;
     }
     if (p.expect === false) {
-      // 回话/接转发：她后面说了话就配一对（留着回看「我说了什么、她怎么接的」），
+      // 回话/接转发：她还没回先留着；后面说了话就配一对（留着回看「我说了什么、她怎么接的」），
       // 但不算接住、不算没接住、也不动 streak。
-      if (ts > 0 && p.ts < ts && ts - p.ts <= keepMs && p.draft) {
+      if (!(ts > 0 && p.ts < ts)) {
+        rest.push(p);
+        continue;
+      }
+      if (ts - p.ts <= keepMs && p.draft) {
         const s = slotRec(f, p.slot);
         const r = classify(p, ts, tz, timing);
         const lat = Math.max(0, Math.round((ts - p.ts) / MIN));
@@ -500,8 +508,9 @@ export function sweep(st, now = Date.now(), opts = {}) {
       continue;
     }
     if (p.expect === false) {
-      // 回话/接转发本来就不期待她再回：挂着没用，直接丢，不判。
-      judged += 1;
+      // 回话/接转发本来就不期待她再回：不判未接住，但留到 keepMs 让 settle 有机会配对
+      if (now - p.ts >= keepMs) judged += 1;
+      else keep.push(p);
       continue;
     }
     if (now - p.ts >= keepMs) {

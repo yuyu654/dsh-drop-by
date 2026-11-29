@@ -1,6 +1,14 @@
 // hostllm.test.mjs —— 插件用宿主模型生成这一条路。全部用假 ctx，不联网、不出进程。
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+const chatDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pg-hostllm-test-'));
+process.env.PG_CHAT_DATA_DIR = chatDataDir;
+test.after(() => { fs.rmSync(chatDataDir, { recursive: true, force: true }); });
+
 import { makeHostLlm, clearReasoningEffortCache, setHostLlmTrace } from '../src/decision/hostllm.js';
 
 /** 假 ctx：get 按名字返回服务，别的什么都不做。 */

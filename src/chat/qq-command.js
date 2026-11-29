@@ -65,7 +65,11 @@ export function explorationDirectionContext({ cfg, peer }, recent = []) {
   const entries = [status.thread, status.leisure, status.light].filter(entry => entry?.topic)
     .sort((a, b) => (b.at || 0) - (a.at || 0));
   const share = recentSharedExplorationTopic({ cfg, peer, channel: activeChatChannel(cfg) });
-  const directions = [share, ...entries.map(entry => entry.topic), cfg.exploration?.nextTopic, cfg.exploration?.interest]
+  const interestItems = String(cfg.exploration?.interest || '')
+    .split(/[\r\n;；、,，]+/u)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const directions = [share, ...entries.map(entry => entry.topic), cfg.exploration?.nextTopic, ...interestItems]
     .map(safeExplorationTopic).filter(Boolean);
   return { recent, directions: [...new Set(directions)] };
 }
@@ -98,17 +102,19 @@ export function applyExplorationDirection(direction, input) {
         directionTopicKey(options.nextTopic) === directionTopicKey(target) ||
         topicInExplorationFeedback(options.nextTopic, [target])
       ));
-      const clearInterest = Boolean(options?.interest && (
-        directionTopicKey(options.interest) === directionTopicKey(target) ||
-        topicInExplorationFeedback(options.interest, [target])
-      ));
-      if (clearNext || clearInterest) {
+      const interestItems = String(options?.interest || '').split(/[\r\n;；、,，]+/u).map((s) => s.trim()).filter(Boolean);
+      const keptInterest = interestItems.filter((item) =>
+        directionTopicKey(item) !== directionTopicKey(target) &&
+        !topicInExplorationFeedback(item, [target]),
+      );
+      const interestChanged = interestItems.length > 0 && keptInterest.length !== interestItems.length;
+      if (clearNext || interestChanged) {
         saveConfig({
           ...cfg,
           exploration: {
             ...options,
             ...(clearNext ? { nextTopic: '' } : {}),
-            ...(clearInterest ? { interest: '' } : {}),
+            ...(interestChanged ? { interest: keptInterest.join('\n') } : {}),
           },
         });
       }

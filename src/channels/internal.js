@@ -592,7 +592,7 @@ export async function dispatchToHostSession({ sessionId, wrapped, cfg, controlle
           source: { kind: 'dsh-drop-by' },
         });
         if (typeof sessions?.flush === 'function' && agent.session) {
-          await sessions.flush(agent.session);
+          try { await sessions.flush(agent.session); } catch { /* message already queued via followup */ }
         }
         return { ok: true, via: 'followup' };
       }

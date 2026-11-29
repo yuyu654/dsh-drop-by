@@ -20,6 +20,7 @@ import { pruneOldRecords, recordDay } from "../settings/retention.js";
 import { hhmm, agoSec, healthDay, dayKey } from "../settings/time.js";
 import { inQuiet, inWindows } from "../perception/schedule.js";
 export { tickDueAgreement } from '../chat/due-agreement.js';
+import { markAgreementFollowedUp } from '../chat/agreements.js';
 export { qqContinuationEnabled, tickQqContinuation } from '../chat/qq-continuation-tick.js';
 import { rememberExplorationShare } from "../explore/exploration-feedback.js";
 import { busyNow } from "../perception/holidays.js";
@@ -885,8 +886,12 @@ export async function tick({
       (cfg.channels?.primary !== channel && cfg.channels?.[channel]?.enabled === false)
     ) {
       delivery = { attempted: false, reason: 'SEND_DISABLED' };
+      d.decision = 'skip';
+      d.reason = 'SEND_DISABLED';
     } else if (!content?.ok || !content.text) {
       delivery = { attempted: false, reason: 'NO_CONTENT' };
+      d.decision = 'skip';
+      d.reason = 'NO_CONTENT';
     } else {
       const to = peer;
       let stoppedReason = '';
@@ -969,6 +974,9 @@ export async function tick({
       }
       // 真发出去了才记待回：dryRun 与失败都不算，否则反馈会被假数据污染
       if (delivered && topic?.slot === 'projectCheckIn') recordProjectQuestion(cfg, st, Date.now());
+      if (delivered && topic?.slot === 'agreement' && topic.evidence?.id) {
+        try { markAgreementFollowedUp(topic.evidence.id, cfg, r.sentAt || Date.now()); } catch { /* ignore */ }
+      }
       if (delivered && topic?.slot && topic.slot !== 'projectCheckIn') {
         // 测试期（rules.feedback.testMode）：记一条「发过」，但**不计入接住率**——
         // 插件没完工之前她的沉默不是「没接住」，是还没改好。
@@ -1162,65 +1170,67 @@ export async function tick({
   // 影子/真实计数只在「真的判到 SEND 且内容写出来了」时推进
   // （DRY_RUN 也推进 sim，否则限流永远测不出来；没内容不算一次，否则配额被空转吃光）
   if (!preview && d.decision === 'send') {
-    st.content ||= {};
-    if (topic?.slot === 'sleep') st.content.lastSleepFor = topic.evidence?.day || healthDay(now, cfg.timezone);
-    if (topic?.slot === 'stress') {
-      // 计数按健康日（默认 7 点起算）清零，跟睡眠同一套「一天」的定义
-      const sday = topic.evidence?.day || healthDay(now, cfg.timezone);
-      const same = st.content.stressDay === sday;
-      st.content.stressDay = sday;
-      st.content.stressCount = (same ? Number(st.content.stressCount) || 0 : 0) + 1;
-      st.content.lastStressAt = now;
-      st.content.lastStressValue = Number(topic.evidence?.stress) || 0;
-    }
-    if (['steps', 'screen', 'longSit'].includes(topic?.slot)) st.content.lastWellnessAt = now;
-    if (topic?.slot === 'screen') st.content.lastScreenFor = `${ctx?.fish?.date || ''}:${day}`;
-    if (topic?.slot === 'steps') st.content.lastStepsFor = topic.evidence?.day || healthDay(now, cfg.timezone);
-    if (topic?.slot === 'lateUp') st.content.lastLateUpFor = topic.evidence?.nightKey || dayKey(now, tz);
-    if (topic?.slot === 'characterRest') {
-      if (topic.evidence?.kind === 'bed') st.content.lastCharacterBedFor = topic.evidence.key;
-      if (topic.evidence?.kind === 'wake') st.content.lastCharacterWakeFor = topic.evidence.key;
-    }
-    if (topic?.slot === 'longSit') st.content.lastLongSitFor = topic.evidence?.day || dayKey(now, tz);
-    if (topic?.slot === 'backHome') {
-      st.content.lastBackAt = topic.evidence?.returnAt || now;
-      st.content.lastBackSendAt = now;
-    }
-    if (topic?.slot === 'share') {
-      st.content.lastShareAt = now;
-      const shareHead = String(ctx?.self?.line || '').slice(0, 80);
-      st.content.lastShareLine = shareHead;
-      if (shareHead) {
-        st.content.recentShareLines = [...new Set([...(st.content.recentShareLines || []), shareHead])].slice(-24);
+    if (!useSim) {
+      st.content ||= {};
+      if (topic?.slot === 'sleep') st.content.lastSleepFor = topic.evidence?.day || healthDay(now, cfg.timezone);
+      if (topic?.slot === 'stress') {
+        // 计数按健康日（默认 7 点起算）清零，跟睡眠同一套「一天」的定义
+        const sday = topic.evidence?.day || healthDay(now, cfg.timezone);
+        const same = st.content.stressDay === sday;
+        st.content.stressDay = sday;
+        st.content.stressCount = (same ? Number(st.content.stressCount) || 0 : 0) + 1;
+        st.content.lastStressAt = now;
+        st.content.lastStressValue = Number(topic.evidence?.stress) || 0;
       }
-      if (!useSim && ctx?.self?.section && !topic.evidence?.actionRetry && !topic.evidence?.loginSite) {
-        st.content.recentShareTopics = [
-          ...(st.content.recentShareTopics || []).filter((x) => x?.topic && x.topic !== ctx.self.section),
-          { topic: ctx.self.section, at: now },
-        ].slice(-16);
+      if (['steps', 'screen', 'longSit'].includes(topic?.slot)) st.content.lastWellnessAt = now;
+      if (topic?.slot === 'screen') st.content.lastScreenFor = `${ctx?.fish?.date || ''}:${day}`;
+      if (topic?.slot === 'steps') st.content.lastStepsFor = topic.evidence?.day || healthDay(now, cfg.timezone);
+      if (topic?.slot === 'lateUp') st.content.lastLateUpFor = topic.evidence?.nightKey || dayKey(now, tz);
+      if (topic?.slot === 'characterRest') {
+        if (topic.evidence?.kind === 'bed') st.content.lastCharacterBedFor = topic.evidence.key;
+        if (topic.evidence?.kind === 'wake') st.content.lastCharacterWakeFor = topic.evidence.key;
       }
-      if (!useSim && delivery?.ok && actionProposal) st.content.lastRetryProposalAt = topic.evidence?.at;
-      if (!useSim && delivery?.ok && topic.evidence?.discoveryId) {
-        st.content.sharedExplorationIds = [...new Set([
-          ...(st.content.sharedExplorationIds || []), topic.evidence.discoveryId,
-        ])].slice(-50);
+      if (topic?.slot === 'longSit') st.content.lastLongSitFor = topic.evidence?.day || dayKey(now, tz);
+      if (topic?.slot === 'backHome') {
+        st.content.lastBackAt = topic.evidence?.returnAt || now;
+        st.content.lastBackSendAt = now;
       }
-      if (!useSim && delivery?.ok && topic.evidence?.source?.url && !topic.evidence?.linkAlreadySent && !topic.evidence?.loginSite && ctx?.self?.section) {
-        st.content.sharedLinkTopics = [...new Set([
-          ...(st.content.sharedLinkTopics || []), ctx.self.section,
-        ])].slice(-40);
+      if (topic?.slot === 'share') {
+        st.content.lastShareAt = now;
+        const shareHead = String(ctx?.self?.line || '').slice(0, 80);
+        st.content.lastShareLine = shareHead;
+        if (shareHead) {
+          st.content.recentShareLines = [...new Set([...(st.content.recentShareLines || []), shareHead])].slice(-24);
+        }
+        if (ctx?.self?.section && !topic.evidence?.actionRetry && !topic.evidence?.loginSite) {
+          st.content.recentShareTopics = [
+            ...(st.content.recentShareTopics || []).filter((x) => x?.topic && x.topic !== ctx.self.section),
+            { topic: ctx.self.section, at: now },
+          ].slice(-16);
+        }
+        if (delivery?.ok && actionProposal) st.content.lastRetryProposalAt = topic.evidence?.at;
+        if (delivery?.ok && topic.evidence?.discoveryId) {
+          st.content.sharedExplorationIds = [...new Set([
+            ...(st.content.sharedExplorationIds || []), topic.evidence.discoveryId,
+          ])].slice(-50);
+        }
+        if (delivery?.ok && topic.evidence?.source?.url && !topic.evidence?.linkAlreadySent && !topic.evidence?.loginSite && ctx?.self?.section) {
+          st.content.sharedLinkTopics = [...new Set([
+            ...(st.content.sharedLinkTopics || []), ctx.self.section,
+          ])].slice(-40);
+        }
+        if (delivery?.ok && topic.evidence?.loginSite) {
+          st.content.explorationLoginNotices = [...new Set([
+            ...(st.content.explorationLoginNotices || []), topic.evidence.loginSite,
+          ])].slice(-50);
+        }
       }
-      if (!useSim && delivery?.ok && topic.evidence?.loginSite) {
-        st.content.explorationLoginNotices = [...new Set([
-          ...(st.content.explorationLoginNotices || []), topic.evidence.loginSite,
-        ])].slice(-50);
+      if (content?.ok && content.text) {
+        const prev = Array.isArray(st.content.recentSends) ? st.content.recentSends : [];
+        st.content.recentSends = [...prev, String(content.text).slice(0, 90)].slice(-6);
+        const prevSlots = Array.isArray(st.content.recentSlots) ? st.content.recentSlots : [];
+        st.content.recentSlots = [...prevSlots, topic?.slot || null].slice(-6);
       }
-    }
-    if (content?.ok && content.text) {
-      const prev = Array.isArray(st.content.recentSends) ? st.content.recentSends : [];
-      st.content.recentSends = [...prev, String(content.text).slice(0, 90)].slice(-6);
-      const prevSlots = Array.isArray(st.content.recentSlots) ? st.content.recentSlots : [];
-      st.content.recentSlots = [...prevSlots, topic?.slot || null].slice(-6);
     }
     bucket.todaySent = todaySent + 1;
     bucket.lastSendAt = now;

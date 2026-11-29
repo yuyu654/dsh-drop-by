@@ -38,7 +38,7 @@ import { loadPersona } from './decision/persona.js';
 import { explorationStatus, explorationMood, loadExploration } from './explore/explore.js';
 import { makeHostLlm, setHostLlmContext, setHostLlmTrace } from './decision/hostllm.js';
 import { detectSources, detectEmotionPortrait } from './settings/detect.js';
-import { inspectEmotionPlugin, appendEmotionInbox } from './decision/emotion-sync.js';
+import { inspectEmotionPlugin, appendEmotionInbox, repairEmotionConfig } from './decision/emotion-sync.js';
 import { inspectMemory } from './decision/memorysource.js';
 import { watchVideo } from './perception/video-host.js';
 import { activeBackgroundTask, bindActionExecutor, isHandledActionMessage, stopBackgroundTask, tryStopBackgroundTaskCommand, tryStopExplorationCommand } from './chat/action-proposal.js';
@@ -66,7 +66,8 @@ import {
 import { createDouyinSession } from './channels/douyin-session.js';
 import { activeChatChannel, canReadChat, chatDialogue, chatPeer, emotionPeer, sendChatRound } from './channels/external.js';
 import { agreementLlm, buildReplyContext, observePrivateMessage } from './chat/qq-reply.js';
-import { topicLabel } from './decision/explain.js';
+import { explainRun, topicLabel } from './decision/explain.js';
+import { connectivity } from './settings/diagnostics.js';
 
 export const name = 'dsh-drop-by';
 
@@ -445,9 +446,18 @@ export function apply(ctx, config = {}) {
     if (index < 0) return;
     const entry = pending[index];
     const result = await actionExecutor.report({ ...entry, cfg });
-    if (result?.ok) {
+    if (result?.ok && !result.dryRun) {
       const latest = readChatData('task-callbacks').pending || [];
-      writeChatData('task-callbacks', { pending: latest.filter((_, i) => i !== index) });
+      let removed = false;
+      const kept = latest.filter((item) => {
+        if (!removed && item.channel === entry.channel && item.peer === entry.peer &&
+            JSON.stringify(item.result) === JSON.stringify(entry.result)) {
+          removed = true;
+          return false;
+        }
+        return true;
+      });
+      writeChatData('task-callbacks', { pending: kept });
     }
   }
 
@@ -788,7 +798,9 @@ export function apply(ctx, config = {}) {
         .then((r) => log.info(r.ok ? `节假日日历：已缓存 ${r.year}（放假 ${r.off} / 调休 ${r.work}）` : `节假日日历没拉到：${r.reason}`))
         .catch((e) => log.warn(`节假日日历出错：${String(e?.message || e).slice(0, 120)}`));
     }
-  } catch {}
+  } catch (e) {
+    log.warn(`启动初始化失败：${String(e?.message || e).slice(0, 120)}`);
+  }
 
   const firstDelay = Math.max(0, Number(loadConfig().startupDelaySec ?? opt.startupDelaySec) || 0) * 1000;
   schedule(firstDelay);

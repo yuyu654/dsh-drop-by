@@ -290,6 +290,7 @@ export function createExplorationMedia({ tools, webService, web, video, extraToo
   const calls = [];
   const seconds = Number(timing?.storyboardSeconds ?? 60);
   const extMs = Number(timing?.extTimeoutMs ?? 12_000);
+  const browserTimeoutMs = Math.max(20_000, Math.min(1_700_000, (Number(timing?.roundBudgetMs) || 300_000) - 45_000));
   const get = (name) => {
     try {
       const t = tools?.get?.(name);
@@ -421,7 +422,7 @@ export function createExplorationMedia({ tools, webService, web, video, extraToo
       if (browseMode === 'browser_agent' && generate) {
         const browsed = await runBrowserExploreLoop({ initialQuery: workQuery, preferredSites: hosts,
           pinnedTopic: input || title, memoryHint, generate, observeImage: observeVideo, saveImage, cdpPort: edgePort,
-          edgeAutostart, edgeScript, maxSteps: browseMaxSteps, calls, signal: parentSignal, allowDocumentUrl: allow,
+          edgeAutostart, edgeScript, maxSteps: browseMaxSteps, timeoutMs: browserTimeoutMs, calls, signal: parentSignal, allowDocumentUrl: allow,
           search: async () => seeds,
           fetchPage: async (address) => {
             const page = await read(address);
@@ -472,6 +473,7 @@ export function createExplorationMedia({ tools, webService, web, video, extraToo
       if (!webReady) return { sources: [], query: initialQuery, stepsUsed: 0 };
       return runBrowserExploreLoop({
         maxSteps,
+        timeoutMs: browserTimeoutMs,
         signal: parentSignal,
         initialQuery,
         preferredSites,
@@ -543,7 +545,7 @@ export function createExplorationMedia({ tools, webService, web, video, extraToo
           const { url, title } = source;
           const page = await call('web_fetch', { url });
           const finalUrl = publicExplorationUrl(page?.url);
-          if (page?.statusCode === 401 || (finalUrl && /(?:^|[./])(?:login|signin|passport)(?:[./]|$)/i.test(finalUrl.hostname + finalUrl.pathname))) {
+          if (page?.statusCode === 401 || (finalUrl && isLoginPage(finalUrl.href))) {
             return { url, title, evidence: '需要登录', content: '请在 DSH 打开来源链接，在网站登录页完成登录。' };
           }
           if (page?.url && (!finalUrl || !allowedSource(finalUrl, options))) return searchSummary(source);

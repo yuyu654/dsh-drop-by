@@ -34,3 +34,22 @@ test('原版 QQ 桥：普通好不执行，接单走普通会话，后台只回�
   const out = spawnSync(process.execPath, [fixture, dir, path.resolve(bridgePath)], { encoding: 'utf8' });
   assert.equal(out.status, 0, out.stdout + out.stderr);
 });
+
+test('retryPlan：网页画面属于有效证据，不误触发换源请示', async () => {
+  const { retryPlan } = await import('../src/chat/action-proposal.js');
+  const { personaKey } = await import('../src/explore/explore.js');
+  const persona = { ok: true, text: '测试人设' };
+  const base = (evidence) => ({
+    personaKey: personaKey(persona),
+    lastAt: 1_795_937_456_297,
+    lastRun: {
+      mode: 'research',
+      kind: 'web',
+      query: '哆哆嗦嗦逃离你',
+      sources: [{ url: 'https://manga.bilibili.com/mc38749/1950878', title: '002', evidence }],
+    },
+  });
+  assert.equal(retryPlan(base('网页画面'), persona), null);
+  assert.equal(retryPlan(base('网页正文'), persona), null);
+  assert.ok(retryPlan(base('搜索摘要'), persona));
+});

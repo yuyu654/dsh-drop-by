@@ -140,7 +140,8 @@ function multipartText(body, boundary) {
   const plains = [];
   const htmls = [];
 
-  for (let c of chunks) {
+  for (let i = 1; i < chunks.length; i += 1) {
+    let c = chunks[i];
     if (!c || c.startsWith('--')) continue; // 结束标记 --boundary--
     c = c.replace(/^\r?\n/, '');
     const { head, body: b } = splitMessage(Buffer.from(c, 'latin1'));
@@ -152,9 +153,11 @@ function multipartText(body, boundary) {
       const nested = multipartText(b, params.boundary);
       if (nested) plains.push(nested);
     } else if (type === 'text/plain') {
-      plains.push(decodeTransfer(b, cte, params.charset));
+      const decoded = decodeTransfer(b, cte, params.charset);
+      if (decoded.trim()) plains.push(decoded);
     } else if (type === 'text/html') {
-      htmls.push(decodeTransfer(b, cte, params.charset));
+      const decoded = decodeTransfer(b, cte, params.charset);
+      if (decoded.trim()) htmls.push(decoded);
     }
   }
 

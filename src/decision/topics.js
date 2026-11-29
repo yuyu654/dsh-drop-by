@@ -56,8 +56,24 @@ export function tierOfSlot(slot) {
  * 通道未知（老记录没有 channel 字段）时放行，保持加这道闸之前的行为。
  */
 export function agreementTopic(item) {
-  return { slot: 'agreement', ...SLOTS.agreement, brief: '跟进已核验的时间约定',
-    evidence: { topic: item.title, dueAt: item.dueAt } };
+  const brief = !item.explicit && item.kind === 'date'
+    ? `用户之前提过今天（${item.targetDate || item.anchor}）要「${item.title}」，顺口自然问一句进展或怎么样了（只问这一次）。`
+    : !item.explicit && item.kind === 'fuzzy'
+      ? `用户之前随口提过「${item.anchor}」要去「${item.title}」，顺口自然关心一句进展怎么样了（只问这一次）。`
+      : '跟进已核验的时间约定';
+  return {
+    slot: 'agreement',
+    ...SLOTS.agreement,
+    brief,
+    evidence: {
+      id: item.id,
+      topic: item.title,
+      dueAt: item.dueAt,
+      ...(item.kind ? { kind: item.kind } : {}),
+      ...(item.targetDate ? { targetDate: item.targetDate } : {}),
+      ...(item.createdAt ? { createdAt: item.createdAt } : {}),
+    },
+  };
 }
 
 export function answerableOn(slot, channel, sendChannel = 'qq') {
@@ -368,6 +384,11 @@ function* topicOptions(ctx, cfg, now, st = {}, misses) {
   const share = on('share') && when('share', !unanswered, 'reply_pending') && shareTopic(ctx, cfg, t, used, now, when);
   const earlyShare = share && (ctx.self.discoveryId || ctx.self.actionRetry);
   if (earlyShare) yield share;
+
+  // 1.7) 约定小本本一次性主动追问（指定日期当天 / 近期模糊事项收信 24h 内）
+  if (on('agreement') && ctx.followUpAgreement && when('agreement', !unanswered, 'reply_pending')) {
+    yield agreementTopic(ctx.followUpAgreement);
+  }
 
   // 1.8) 追问：我主动发过去的那条，她一直没回。
   //      engine 先核对用户约定及忙碌状态，再将合格的待跟进事项放入 ctx.noReply。

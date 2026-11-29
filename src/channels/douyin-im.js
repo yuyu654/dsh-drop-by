@@ -75,7 +75,7 @@ export function collectIncoming(state, conversation, messages) {
   }
   const seen = new Set(state.seen || []);
   const gap = rows.length > 0 && seen.size > 0 && !rows.some(m => seen.has(m.id)) && newestTs > (state.newestTs || 0);
-  const fresh = rows.filter(m => !seen.has(m.id) && m.ts >= (state.newestTs || 0) && m.from === 'them');
+  const fresh = rows.filter(m => !seen.has(m.id) && (!gap || m.ts >= (state.newestTs || 0)) && m.from === 'them');
   return {
     ...state, pending: [...(state.pending || []), ...fresh], seen: rows.length ? rows.map(m => m.id) : [...seen],
     newestTs: Math.max(state.newestTs || 0, newestTs), gap: state.gap || gap,

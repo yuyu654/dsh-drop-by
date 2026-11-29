@@ -29,7 +29,7 @@ function localDate(ts, tz) {
 
 /** 某个时区里「年月日 时:分」→ 时间戳（只用于本地判定，不联网）。 */
 function zonedTs(y, mo, d, h, mi, tz) {
-  const guess = Date.UTC(y, mo - 1, d, h, mi);
+  const target = Date.UTC(y, mo - 1, d, h, mi);
   const fmt = new Intl.DateTimeFormat('en-US', {
     timeZone: tz || 'Asia/Shanghai',
     hour12: false,
@@ -40,10 +40,16 @@ function zonedTs(y, mo, d, h, mi, tz) {
     minute: '2-digit',
     second: '2-digit',
   });
-  const p = {};
-  for (const part of fmt.formatToParts(new Date(guess))) p[part.type] = part.value;
-  const asUtc = Date.UTC(Number(p.year), Number(p.month) - 1, Number(p.day), Number(p.hour) % 24, Number(p.minute), Number(p.second));
-  return guess - (asUtc - guess);
+  let ts = target;
+  for (let i = 0; i < 3; i += 1) {
+    const p = {};
+    for (const part of fmt.formatToParts(new Date(ts))) p[part.type] = part.value;
+    const asUtc = Date.UTC(Number(p.year), Number(p.month) - 1, Number(p.day), Number(p.hour) % 24, Number(p.minute), Number(p.second));
+    const diff = asUtc - target;
+    if (diff === 0) break;
+    ts -= diff;
+  }
+  return ts;
 }
 
 export function examKey(e) {

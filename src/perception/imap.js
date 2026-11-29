@@ -222,16 +222,16 @@ export class ImapClient {
     for (const item of r.lines) {
       const text = item.text || '';
       const start = /^\*\s+(\d+)\s+FETCH\b/i.exec(text);
-      if (start) cur = { seq: Number(start[1]), uid: null, raw: null };
+      if (start) {
+        if (cur?.raw) out.push(cur);
+        cur = { seq: Number(start[1]), uid: null, raw: null };
+      }
       if (!cur) continue;
       const u = /\bUID\s+(\d+)/i.exec(text);
       if (u) cur.uid = Number(u[1]);
-      if (item.literal) {
-        cur.raw = item.literal;
-        out.push(cur);
-        cur = null;
-      }
+      if (item.literal) cur.raw = item.literal;
     }
+    if (cur?.raw) out.push(cur);
     return out;
   }
 

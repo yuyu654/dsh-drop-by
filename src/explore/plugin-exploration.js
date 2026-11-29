@@ -227,7 +227,7 @@ export function createExplorationRunner({
           }).catch((e) => log.warn('探索情绪更新失败：' + String(e?.message || e).slice(0, 120)));
         }
       }
-      const foundBody = retry && r.state.lastRun?.sources?.some((source) => source.evidence === '网页正文') === true;
+      const foundBody = retry && r.state.lastRun?.sources?.some((source) => source.evidence === '网页正文' || source.evidence === '网页画面') === true;
       if (retry) onRetryEvidence?.({ ok: true, foundBody });
       return { ok: true, action: r.action, ...explorationStatus(r.state, persona), ...(retry ? { foundBody } : {}) };
     } catch (e) {

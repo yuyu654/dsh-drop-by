@@ -146,7 +146,16 @@ export function installQqPromptMerge(controller, aroundPrompt) {
     let mergedBody = body;
     let attachments = content.slice(1);
     if (batch.entries.length > 1) {
-      const parts = await withAbort(Promise.all(batch.entries.map((item) => item.parts)), signal);
+      const parts = await withAbort(Promise.all(batch.entries.map((item) => new Promise((resolve) => {
+        const fallback = setTimeout(() => {
+          resolve({ body: String(item.text || ''), attachments: [], sessionId: '' });
+        }, 8000);
+        fallback.unref?.();
+        item.parts.then(
+          (val) => { clearTimeout(fallback); resolve(val); },
+          () => { clearTimeout(fallback); resolve({ body: String(item.text || ''), attachments: [], sessionId: '' }); },
+        );
+      }))), signal);
       const indexes = batch.entries.map((_, i) => i).sort((a, b) => batch.entries[a].at - batch.entries[b].at);
       const stamp = new Intl.DateTimeFormat('en-GB', { timeZone: timezone, timeStyle: 'medium' });
       const lines = indexes.map((i) => '[' + stamp.format(batch.entries[i].at) + '] ' + parts[i].body);

@@ -161,6 +161,17 @@ export function createSessionRollover({ controller, projections, workspaceRegist
   const preparing = new Set();
   const injecting = new Map();
 
+  function persistRecords() {
+    const disk = readState(file);
+    for (const [k, diskEntry] of Object.entries(disk || {})) {
+      if (diskEntry?.dismissed && records[k]) {
+        records[k].dismissed = true;
+        if (diskEntry.dismissedAt) records[k].dismissedAt = diskEntry.dismissedAt;
+      }
+    }
+    saveState(file, records);
+  }
+
   async function handleEvent(session, event) {
     const oldSessionId = session?.id;
     if (!oldSessionId || event?.type !== 'turn/end' || records[oldSessionId] || preparing.has(oldSessionId)) return;
@@ -202,7 +213,7 @@ export function createSessionRollover({ controller, projections, workspaceRegist
         triggeredAt: Date.now(), injected: false,
       };
       records[oldSessionId] = handoff;
-      saveState(file, records);
+      persistRecords();
 
       let displayTitle = '';
       if (typeof controller.rename === 'function') {
@@ -259,14 +270,14 @@ export function createSessionRollover({ controller, projections, workspaceRegist
       signal?.throwIfAborted();
       handoff.injected = true;
       handoff.injectedSessionId = payload.sessionId;
-      saveState(file, records);
+      persistRecords();
       try {
         return await next(prependHandoff(payload, messages));
       } catch (error) {
         handoff.injected = false;
         handoff.fallbackMessages = messages;
         delete handoff.injectedSessionId;
-        saveState(file, records);
+        persistRecords();
         throw error;
       }
     } finally {

@@ -46,7 +46,7 @@ export function createCompactChatTools({ getConfig, getSessionId, getHost, getTo
         const visibleNames = new Set(tools.schemas(agent).map(({ name }) => name));
         let deny = OPTIONAL_CHAT_TOOLS.filter(name => visibleNames.has(name));
         let dispose = () => {};
-        for (let attempt = 0; attempt < 8 && deny.length; attempt += 1) {
+        for (let attempt = 0; attempt < OPTIONAL_CHAT_TOOLS.length && deny.length; attempt += 1) {
           try {
             dispose = tools.restrict({ deny });
             break;

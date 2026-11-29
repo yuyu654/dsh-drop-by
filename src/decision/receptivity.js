@@ -298,9 +298,9 @@ export function updateReceptivity(st, pending, outcome, { censored = false, cens
 export function receptivityConfig(cfg) {
   const raw = cfg?.rules?.receptivity || {};
   const mode = ['off', 'shadow', 'gate'].includes(raw.mode) ? raw.mode : RECEPTIVITY_DEFAULTS.mode;
-  const rawThr = Number(raw.threshold);
+  const rawThr = raw.threshold !== undefined && raw.threshold !== null && raw.threshold !== '' ? Number(raw.threshold) : NaN;
   const threshold = Number.isFinite(rawThr) ? Math.min(0.7, Math.max(0.05, rawThr)) : RECEPTIVITY_DEFAULTS.threshold;
-  const rawMin = Number(raw.minSamples);
+  const rawMin = raw.minSamples !== undefined && raw.minSamples !== null && raw.minSamples !== '' ? Number(raw.minSamples) : NaN;
   const minSamples = Number.isFinite(rawMin) ? Math.min(100, Math.max(1, Math.trunc(rawMin))) : RECEPTIVITY_DEFAULTS.minSamples;
   return { mode, threshold, minSamples };
 }

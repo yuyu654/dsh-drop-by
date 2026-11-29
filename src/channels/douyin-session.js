@@ -116,7 +116,17 @@ export function createDouyinSession({ getConfig, controller, prepare, log, onSen
           await finish(peer, { requestId, text: '' });
           return;
         }
-        const info = await host.inspect(previousSession, AbortSignal.timeout(cfg.send.timeoutMs));
+        let info;
+        try {
+          info = await host.inspect(previousSession, AbortSignal.timeout(cfg.send.timeoutMs));
+        } catch (err) {
+          const msg = String(err?.message || err || '');
+          if (/not[_ -]?found|ApiSessionNotFound/i.test(msg)) {
+            update(peer, (prior) => ({ ...prior, flight: null }));
+            return;
+          }
+          throw err;
+        }
         const events = info?.events || [];
         const index = events.findIndex(e => e.type === 'user/message' && e.data?.source?.rpcId === requestId);
         if (index >= 0) {

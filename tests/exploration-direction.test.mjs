@@ -201,3 +201,15 @@ test('聊天暂停当前方向时同时清空匹配的 exploration.interest', as
   assert.equal(loadConfig().exploration.interest, '');
   assert.ok(explorationFeedbackHints(loadConfig(), {}).avoid.length >= 1);
 });
+
+test('聊天暂停多项兴趣里的其中一项时保留其余无关兴趣', async () => {
+  const cfg = configure('qq', '14101', '');
+  saveConfig({
+    ...cfg,
+    exploration: { ...cfg.exploration, interest: '哔哩哔哩漫画：某部新连载漫画\n独立游戏关卡设计\nRust 异步编程' },
+  });
+  const at = Date.now() - 10_000;
+  setExploration(loadConfig(), at, '某部新连载漫画');
+  assert.match(await qq('不要再继续这个方向', { at: at + 2 }), /陪伴探索方向已更新/u);
+  assert.equal(loadConfig().exploration.interest, '独立游戏关卡设计\nRust 异步编程');
+});

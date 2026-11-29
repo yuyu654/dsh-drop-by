@@ -240,7 +240,8 @@ export function observePrivateMessage(ctx, { peer, kind = 'private', text, at, c
       const answer = await extract(request);
       return stillEnabled() ? answer : null;
     };
-    void observeAgreement({ cfg, peer, channel, text, at, generate, timingOnly }).catch(() => {});
+    const recent = recentDirectionTurns({ cfg, peer, at });
+    void observeAgreement({ cfg, peer, channel, text, at, generate, timingOnly, recentTurns: recent }).catch(() => {});
   } catch { /* Notebook and feedback must never delay or stop the private reply. */ }
 }
 
@@ -406,6 +407,7 @@ async function buildReplyContextBase(ctx, input) {
       cfg,
       now: Date.now(),
       generate: agreementExtractor(ctx, cfg),
+      recentTurns: recentDirectionTurns(input),
     });
     if (agreementReply) return agreementReply;
   }
