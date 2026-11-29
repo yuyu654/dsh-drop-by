@@ -21,9 +21,11 @@ test('一长段按句切，每条不超过 80 字，内容不丢', () => {
   assert.equal(parts.join('').replace(/\s+/g, ''), text.replace(/\s+/g, ''));
 });
 
-test('60 字以内不拆', () => {
-  const text = '行，我知道了，你先把这个放到一边，等我这边处理完再说，别自己瞎搞。';
-  assert.deepEqual(splitOutgoing(text), [text]);
+test('60 字以内单句不拆，多句按句逐条拆', () => {
+  const single = '行，我知道了，你先把这个放到一边，等我这边处理完再说，别自己瞎搞。';
+  assert.deepEqual(splitOutgoing(single), [single]);
+  const multi = '到点啦，我先去躺了。你也别抱着手机硬撑，早些歇着呗~';
+  assert.deepEqual(splitOutgoing(multi), ['到点啦，我先去躺了。', '你也别抱着手机硬撑，早些歇着呗~']);
 });
 
 test('链接不被切断', () => {

@@ -108,7 +108,7 @@ test('设置口：读、写、拒绝、以及不碰真配置', async (t) => {
   assert.deepEqual(
     got.json.explorationItems.map((i) => i.path),
     ['exploration.auto', 'exploration.mode', 'exploration.model', 'exploration.bias', 'exploration.browseMode', 'exploration.nextTopic',
-    'exploration.workSources', 'exploration.interest', 'exploration.offerShare']
+    'exploration.workSources', 'exploration.interest', 'exploration.offerShare', 'exploration.web', 'exploration.video']
   );
   assert.deepEqual(
     got.json.channelItems.map((i) => i.path),

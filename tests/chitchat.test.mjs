@@ -1,7 +1,7 @@
 // chitchat.test.mjs —— 随口说话（阶段 1）：没有由头时那一条候选的产出条件与生成纪律。
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { densityTarget, chitchatGate, chitchatTopic, noteChitchatSent, chitchatToday, chitchatYield, chitchatJudgeNo, allowBareToday, bareRemainingToday, bareLimit } from '../src/decision/chitchat.js';
+import { densityTarget, chitchatGate, chitchatTopic, noteChitchatSent, chitchatToday, chitchatYield, chitchatJudgeNo, allowBareToday, bareRemainingToday, bareLimit, recentChitchatTexts, reviewChitchatDraft } from '../src/decision/chitchat.js';
 import { REASONS } from '../src/decision/decide.js';
 import { compose, composeDraft, guard, buildChitchatPrompt } from '../src/decision/compose.js';
 import { buildSnapshot } from '../src/decision/snapshot.js';
@@ -230,11 +230,11 @@ test('放开轻招呼口子：allowBare=true 且无种子时允许「在吗」�
   const denyTopic = chitchatTopic(cfgOf(), { allowBare: false });
 
   const promptAllow = buildChitchatPrompt({ ctx: ctxOf({ now: NOON }), topic: allowTopic, persona: null, cfg: cfgOf(), st: {} });
-  assert.match(promptAllow, /也可以直接发一句简单的轻招呼/);
+  assert.match(promptAllow, /轻招呼与聊小事平起平坐/);
   assert.doesNotMatch(promptAllow, /✗ 在吗/);
 
   const promptDeny = buildChitchatPrompt({ ctx: ctxOf({ now: NOON }), topic: denyTopic, persona: null, cfg: cfgOf(), st: {} });
-  assert.match(promptDeny, /不许「在吗」「睡了吗」单独成句/);
+  assert.match(promptDeny, /不许「在吗」「干嘛呢」「人呢」这类空招呼单独成句/);
   assert.match(promptDeny, /✗ 在吗/);
 
   let calls = 0;
@@ -259,9 +259,9 @@ test('放开轻招呼口子：allowBare=true 且无种子时允许「在吗」�
   assert.ok(d2.violations.some((v) => v.code === 'CHITCHAT_BARE'));
 
   const snapAllow = buildSnapshot({ ctx: ctxOf({ now: NOON }), topic: allowTopic, cfg: cfgOf(), st: {}, now: NOON, tz: TZ });
-  assert.match(snapAllow, /无事轻招呼的额度/);
+  assert.match(snapAllow, /轻招呼额度/);
   const snapDeny = buildSnapshot({ ctx: ctxOf({ now: NOON }), topic: denyTopic, cfg: cfgOf(), st: {}, now: NOON, tz: TZ });
-  assert.doesNotMatch(snapDeny, /无事轻招呼的额度/);
+  assert.doesNotMatch(snapDeny, /轻招呼额度/);
 });
 
 test('轻招呼每日次数上限可由 rules.chitchat.barePerDay 配置与校验（0–10）', () => {
@@ -286,9 +286,9 @@ test('轻招呼每日次数上限可由 rules.chitchat.barePerDay 配置与校�
   noteChitchatSent(st, NOON, TZ, '在吗');
   assert.equal(bareRemainingToday(st, NOON + 60_000, TZ, cfg2), 1);
   assert.equal(allowBareToday(st, NOON + 60_000, TZ, cfg2), true);
-  noteChitchatSent(st, NOON + 120_000, TZ, '在干嘛'); // 非 BARE 不耗裸招呼次数
+  noteChitchatSent(st, NOON + 120_000, TZ, '今天中午想吃寿司'); // 具体随口话不耗轻招呼次数
   assert.equal(bareRemainingToday(st, NOON + 180_000, TZ, cfg2), 1);
-  noteChitchatSent(st, NOON + 240_000, TZ, '人呢');
+  noteChitchatSent(st, NOON + 240_000, TZ, '在干嘛');
   assert.equal(bareRemainingToday(st, NOON + 300_000, TZ, cfg2), 0);
   assert.equal(allowBareToday(st, NOON + 300_000, TZ, cfg2), false);
 
@@ -332,4 +332,208 @@ test('随口话上限从设置保存回显，接住率高时修改上限会改�
   const st = { chitchat: { day: '2026-11-06', count: 3, days: { '2026-11-06': { sent: 10, replied: 8 } } } };
   assert.equal(chitchatGate({ cfg, now: NOON, st }).reason, 'NO_CHITCHAT_BUDGET');
   assert.equal(chitchatGate({ cfg: saved.cfg, now: NOON, st }).ok, true);
+});
+
+test('recentChitchatTexts 记录最近随口话原文且跨天保留', () => {
+  const st = {};
+  noteChitchatSent(st, NOON, TZ, '第一句随口话');
+  noteChitchatSent(st, NOON + 60_000, TZ, '第二句随口话');
+  noteChitchatSent(st, NOON + 120_000, TZ, '第三句随口话');
+  noteChitchatSent(st, NOON + 180_000, TZ, '第四句随口话');
+  assert.deepEqual(recentChitchatTexts(st, 3), ['第二句随口话', '第三句随口话', '第四句随口话']);
+  const nextDay = chitchatToday(st, NOON + DAY, TZ);
+  assert.deepEqual(nextDay.recentTexts.slice(-3).map((x) => (typeof x === 'string' ? x : x.text)), ['第二句随口话', '第三句随口话', '第四句随口话']);
+});
+
+test('reviewChitchatDraft：无历史或 pass 放行；撞套话/后缀堆砌可轻改；skip 拦截；模型异常宽容放行', async () => {
+  const cfg = cfgOf();
+  const topic = chitchatTopic(cfg);
+  const draft = { ok: true, text: '我这边闲得慌…你下午忙完了分我一会儿呗~', slot: 'chitchat' };
+  const recent = [
+    '醒了没呀…我这边闲下来了，怪想听你出个声的嘛~',
+    '晚上给你加份三文鱼呗~',
+  ];
+
+  // 无历史直接放行，不调模型
+  let called = 0;
+  const noHist = await reviewChitchatDraft({
+    draft,
+    recentTexts: [],
+    cfg,
+    generate: async () => { called += 1; return { ok: true, text: '{}' }; },
+  });
+  assert.equal(noHist.ok, true);
+  assert.equal(noHist.action, 'pass');
+  assert.equal(called, 0);
+
+  // rewrite：仅收干脆句尾软后缀（不改正文）允许放行
+  let capturedOpts = null;
+  const rew = await reviewChitchatDraft({
+    draft,
+    recentTexts: recent,
+    cfg,
+    generate: async (opts) => {
+      capturedOpts = opts;
+      return { ok: true, text: '{"verdict":"rewrite","reason":"句尾连撞呗~","text":"我这边闲得慌…你下午忙完了分我一会儿。"}' };
+    },
+    validate: (text) => composeDraft({ ctx: ctxOf({ now: NOON }), draft: text, cfg, topic }),
+  });
+  assert.equal(capturedOpts?.reasoningEffort, 'off');
+  assert.equal(capturedOpts?.tag, 'chitchat-review');
+  assert.equal(rew.ok, true);
+  assert.equal(rew.action, 'rewrite');
+  assert.equal(rew.draft.text, '我这边闲得慌…你下午忙完了分我一会儿。');
+
+  // 禁止轻量模型自由重写正文（例如砍主语、把「瘫着」换壳成「懒着」）→ 自动拦截为 skip
+  const freeRew = await reviewChitchatDraft({
+    draft: { ok: true, text: '我这碗米线也到了，吃撑了下午瘫着不动呗~', slot: 'chitchat' },
+    recentTexts: recent,
+    cfg,
+    generate: async () => ({ ok: true, text: '{"verdict":"rewrite","reason":"瘫着套话","text":"这碗也到了，撑得不想动。下午就这么懒着吧。"}' }),
+    validate: (text) => composeDraft({ ctx: ctxOf({ now: NOON }), draft: text, cfg, topic }),
+  });
+  assert.equal(freeRew.ok, false);
+  assert.equal(freeRew.action, 'skip');
+
+  // skip：撞车且没新意直接跳过
+  const skipped = await reviewChitchatDraft({
+    draft,
+    recentTexts: recent,
+    cfg,
+    generate: async () => ({ ok: true, text: '{"verdict":"skip","reason":"连续两句都在说闲得慌","text":""}' }),
+  });
+  assert.equal(skipped.ok, false);
+  assert.equal(skipped.action, 'skip');
+
+  // 改写结果没通过护栏（如空招呼）则跳过，不发违规文本
+  const badRew = await reviewChitchatDraft({
+    draft,
+    recentTexts: recent,
+    cfg,
+    generate: async () => ({ ok: true, text: '{"verdict":"rewrite","reason":"换短点","text":"在吗"}' }),
+    validate: (text) => composeDraft({ ctx: ctxOf({ now: NOON }), draft: text, cfg, topic }),
+  });
+  assert.equal(badRew.ok, false);
+  assert.equal(badRew.action, 'skip');
+
+  // 模型超时/失败时宽容放行原稿
+  const errPass = await reviewChitchatDraft({
+    draft,
+    recentTexts: recent,
+    cfg,
+    generate: async () => ({ ok: false, reason: 'HOST_LLM_TIMEOUT' }),
+  });
+  assert.equal(errPass.ok, true);
+  assert.equal(errPass.action, 'pass');
+  assert.equal(errPass.draft.text, draft.text);
+
+  // 联动轻招呼额度：allowBare=true 时，可把撞车套话直接收成「干嘛呢」并通过 guard
+  const bareTopic = chitchatTopic(cfg, { allowBare: true, bareLeft: 2 });
+  let barePrompt = '';
+  const bareRew = await reviewChitchatDraft({
+    draft,
+    recentTexts: recent,
+    cfg,
+    allowBare: true,
+    bareLeft: 2,
+    generate: async (opts) => {
+      barePrompt = opts.prompt;
+      return { ok: true, text: '{"verdict":"rewrite","reason":"撞闲得慌套话，收成轻招呼","text":"干嘛呢"}' };
+    },
+    validate: (text) => composeDraft({ ctx: ctxOf({ now: NOON }), draft: text, cfg, topic: bareTopic }),
+  });
+  assert.match(barePrompt, /联动轻招呼额度（今天还剩 2 次）/);
+  assert.equal(bareRew.ok, true);
+  assert.equal(bareRew.action, 'rewrite');
+  assert.equal(bareRew.draft.text, '干嘛呢');
+});
+
+test('轻招呼扩展覆盖「干嘛呢 / 在干嘛 / 忙不忙 / 忙啥呢」，计数与提示词无「睡了没」', () => {
+  const cfg = cfgOf({ rules: { judge: { enabled: true }, chitchat: { enabled: true, perDay: 5, barePerDay: 2 } } });
+  const st = {};
+  noteChitchatSent(st, NOON, TZ, '干嘛呢');
+  assert.equal(bareRemainingToday(st, NOON, TZ, cfg), 1);
+  noteChitchatSent(st, NOON + 60_000, TZ, '忙啥呢？');
+  assert.equal(bareRemainingToday(st, NOON, TZ, cfg), 0);
+
+  // 额度用完（allowBare=false）时拦住「在干嘛」「忙不忙」
+  assert.equal(guard('在干嘛', cfg, null, { bare: true, allowBare: false }).ok, false);
+  assert.equal(guard('忙不忙？', cfg, null, { bare: true, allowBare: false }).ok, false);
+  assert.equal(guard('干嘛呢', cfg, null, { bare: true, allowBare: true }).ok, true);
+
+  // 提示词里平等列出轻招呼、无记忆种子时明确偏向不硬凑「闲得慌」，且不出现「睡了没」
+  const noMemTopic = chitchatTopic(cfg, { allowBare: true, bareLeft: 2, seedKind: 'persona', seed: '喜欢看番' });
+  const snap = buildSnapshot({ ctx: ctxOf({ now: NOON }), topic: noMemTopic, cfg, st: {} });
+  assert.match(snap, /平起平坐/);
+  assert.match(snap, /干嘛呢/);
+  assert.doesNotMatch(snap, /睡了没|睡了吗/);
+  const cp = buildChitchatPrompt({ ctx: ctxOf({ now: NOON }), topic: noMemTopic, persona: null, cfg, st: {} });
+  assert.match(cp, /干嘛呢/);
+  assert.doesNotMatch(cp, /睡了没|睡了吗/);
+});
+
+test('随口话前置避重（12小时窗）、退回原班人马重写（保人设）', async () => {
+  const cfg = cfgOf({ rules: { judge: { enabled: true }, chitchat: { enabled: true, perDay: 5, barePerDay: 2 } } });
+  const st = {};
+  // 昨天下午的记录超过 12 小时，不再污染今天早上的查重
+  noteChitchatSent(st, NOON - 18 * 3_600_000, TZ, '下午就这么懒着吧。');
+  noteChitchatSent(st, NOON - 2 * 3_600_000, TZ, '早，演示视频开头定了没？');
+  const recent = recentChitchatTexts(st, 3, { now: NOON });
+  assert.deepEqual(recent, ['早，演示视频开头定了没？']);
+
+  // snapshot 与 buildChitchatPrompt 均提前把近期随口话展示给写手
+  const topic = chitchatTopic(cfg, { allowBare: true, bareLeft: 2, seedKind: 'persona', seed: '喜欢看番' });
+  const snap = buildSnapshot({ ctx: ctxOf({ now: NOON }), topic, cfg, st, now: NOON });
+  assert.match(snap, /最近发过的随口话/);
+  assert.match(snap, /演示视频开头定了没/);
+
+  const retryTopic = chitchatTopic(cfg, {
+    allowBare: true,
+    bareLeft: 2,
+    reviewRetryReason: '撞了闲着套话',
+    reviewRejectedDraft: '刚闲下来，想拉你说两句',
+  });
+  const retryPrompt = buildChitchatPrompt({ ctx: ctxOf({ now: NOON }), topic: retryTopic, persona: null, cfg, st });
+  assert.match(retryPrompt, /发前质检退回重写/);
+  assert.match(retryPrompt, /撞了闲着套话/);
+
+  // 质检拒收撞套话草稿 → 携带退回原因打回带完整人设的 compose 重写 1 次 → 复核通过
+  const firstDraft = { ok: true, text: '我这边闲得慌，陪我聊两句', slot: 'chitchat' };
+  const rev1 = await reviewChitchatDraft({
+    draft: firstDraft,
+    recentTexts: recent,
+    cfg,
+    generate: async () => ({ ok: true, text: '{"verdict":"skip","reason":"撞闲得慌套话","text":""}' }),
+  });
+  assert.equal(rev1.ok, false);
+  const retried = await compose({
+    ctx: ctxOf({ now: NOON }),
+    topic: chitchatTopic(cfg, {
+      allowBare: true,
+      bareLeft: 2,
+      reviewRetryReason: rev1.reason,
+      reviewRejectedDraft: firstDraft.text,
+    }),
+    persona: { ok: true, text: '嘴硬心软，说话干脆。' },
+    cfg,
+    now: NOON,
+    st,
+    llmReady: true,
+    generate: async ({ prompt, tag }) => {
+      assert.equal(tag, 'compose-chitchat');
+      assert.match(prompt, /发前质检退回重写/);
+      assert.match(prompt, /撞闲得慌套话/);
+      return { ok: true, text: '刚顺手翻到一部老番，你今天午饭打算吃什么？' };
+    },
+  });
+  assert.equal(retried.ok, true);
+  assert.equal(retried.text, '刚顺手翻到一部老番，你今天午饭打算吃什么？');
+  const rev2 = await reviewChitchatDraft({
+    draft: retried,
+    recentTexts: recent,
+    cfg,
+    generate: async () => ({ ok: true, text: '{"verdict":"pass","reason":"换了新切入点","text":""}' }),
+  });
+  assert.equal(rev2.ok, true);
+  assert.equal(rev2.action, 'pass');
 });

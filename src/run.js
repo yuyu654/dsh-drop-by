@@ -1533,7 +1533,8 @@ ${v.raw}`);
     const cfg = loadConfig();
     const now = Date.now();
     console.log('=== 开关 ===');
-    console.log(`  总开关 ${cfg.enabled}  dryRun ${cfg.dryRun}  每 ${cfg.tickMinutes} 分钟`);
+    console.log(`  总开关 ${cfg.enabled}  dryRun ${cfg.dryRun}  每 ${cfg.tickMinutes} 分钟  主通道 ${cfg.channels.primary || 'internal'}`);
+    console.log(`  内部会话 ${cfg.channels.internal?.enabled !== false ? '开' : '关'}（读 ${cfg.channels.internal?.read !== false} / 发 ${cfg.channels.internal?.send !== false}）`);
     console.log(`  QQ ${cfg.channels.qq.enabled ? '开' : '关'}（读 ${cfg.channels.qq.read} / 发 ${cfg.channels.qq.send}）`);
     console.log(`  主会话 ${cfg.channels.main.enabled ? '开' : '关'}  抖音 ${cfg.channels.douyin.enabled ? '开' : '关'}`);
     console.log(
@@ -1564,7 +1565,7 @@ ${v.raw}`);
       }
     }
     console.log('=== 最近判定 ===');
-    const rows = tail(5, now, cfg.timezone, cfg);
+    const rows = tail(20, now, cfg.timezone, cfg).filter((r) => r && r.decision).slice(-5);
     if (!rows.length) console.log('  （今天还没有日志）');
     for (const r of rows) console.log(`  ${r.tsLocal} ${r.decision} ${r.track || '-'} ${r.reason}`);
     return;

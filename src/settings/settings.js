@@ -149,7 +149,7 @@ export function tagsForSpec(spec) {
     const fallback = {
       日常: 'pace', 角色作息: 'rest', 决定TA粘不粘人: 'pace', 节奏: 'pace',
       说什么: 'memory', 数据从哪来: 'sensing', 课表与考试: 'schedule',
-      自主探索: 'exploration', 聊天接口: 'channel', 时间间隔: 'media', 高级: 'pace',
+      自主探索: 'exploration', 聊天接口: 'channel', 约定小本本: 'chat', 时间间隔: 'media', 高级: 'pace',
     };
     add(fallback[spec?.group] || 'pace');
   }
@@ -334,15 +334,6 @@ export const SCHEMA = [
   { group: '时间间隔', path: 'sources.phone.replyContextMaxAgeMin', label: '普通回复最多参考多旧的手机数据', type: 'int', min: 0, max: 2880, unit: '分钟', dep: ON_PHONE },
   { group: '时间间隔', path: 'sources.memory.maxAgeDays', label: '外部记忆最多回看', type: 'int', min: 1, max: 3650, unit: '天', dep: ON_MEMORY },
   { group: '时间间隔', path: 'logging.reportDays', label: '近期日报回顾范围', type: 'int', min: 1, max: 7, unit: '天', hint: '默认 7 天（含当前记录日）。优先读取已归档日报，原始日志仍按单独的保留设置清理。' },
-  { group: '时间间隔', path: 'agreements.aheadMin', label: '远期明确约定提前提醒', type: 'int', min: 0, max: 180, unit: '分钟', dep: dep('agreements.enabled', false), hint: '默认 10 分钟。明确要求的短时约定到点才提醒，普通事项到点后才跟进。' },
-  { group: '时间间隔', path: 'agreements.followUpMin', label: '约定到点后还能跟进多久', type: 'int', min: 0, max: 1440, unit: '分钟', dep: dep('agreements.enabled', false), hint: '默认 60 分钟。静默、忙碌、角色睡眠或额度限制仍有效。填 0 只在到点的这一分钟内补发。' },
-  { group: '时间间隔', path: 'agreements.expireHours', label: '到点后约定保留多久', type: 'int', min: 1, max: 168, unit: '小时', dep: dep('agreements.enabled', false), hint: '默认 24 小时。超过此时限从小本本清理。' },
-  { group: '时间间隔', path: 'agreements.shortWithinMin', label: '相距多久内按短时约定处理', type: 'int', min: 1, max: 720, unit: '分钟', dep: dep('agreements.enabled', false), hint: '默认 180 分钟，短时事项立即尝试抽取。日期未给具体时刻的按远期处理。' },
-  { group: '时间间隔', path: 'agreements.slowIntervalMin', label: '远期约定合并抽取间隔', type: 'int', min: 1, max: 120, unit: '分钟', dep: dep('agreements.enabled', false), hint: '默认 15 分钟，多条远期线索会合并抽取。' },
-  { group: '时间间隔', path: 'agreements.extractTimeoutMs', label: '约定抽取超时', type: 'int', min: 1000, max: 20000, unit: '毫秒', dep: dep('agreements.enabled', false), hint: '默认 5000 毫秒。只在有时间线索时调用宿主模型，不等这一轮抽取才回私聊。' },
-  { group: '时间间隔', path: 'agreements.soonMin', label: '「等会儿」按多久计算', type: 'int', min: 1, max: 60, unit: '分钟', dep: dep('agreements.enabled', false), hint: '默认 10 分钟。仅用在等会儿、待会儿、一会儿等没有数字的时间。' },
-  { group: '时间间隔', path: 'agreements.fewHoursMin', label: '「几小时后」按多久计算', type: 'int', min: 60, max: 360, unit: '分钟', dep: dep('agreements.enabled', false), hint: '默认 120 分钟。只用于没有给出确切数字的「几小时后」。' },
-  { group: '时间间隔', path: 'agreements.dateTime', label: '只说日期时的跟进时间', type: 'hm', unit: '时:分', dep: dep('agreements.enabled', false), hint: '按时:分填写（00:00–23:59），默认 18:00。只说今晚但没给具体几点时也参考它。' },
   { group: '时间间隔', path: 'exploration.feedback.keepDays', label: '探索反馈与好奇候选保留多久', type: 'int', min: 1, max: 30, unit: '天', dep: dep('exploration.feedback.enabled', true), hint: '默认 7 天，到期自动淡出。' },
   { group: '时间间隔', path: 'exploration.feedback.warmMin', label: '探索分享与转发聊热的窗口', type: 'int', min: 1, max: 180, unit: '分钟', dep: dep('exploration.feedback.enabled', true), hint: '默认 30 分钟。只结合窗口内确实接着同一话题聊的来信。' },
   { group: '时间间隔', path: 'logging.keepDays', label: '日志保留多久', type: 'int', min: 1, max: 365, unit: '天' },
@@ -390,6 +381,8 @@ export const SCHEMA = [
   { group: '自主探索', path: 'exploration.workSources', label: '已确认的作品来源', type: 'text', max: 1600, rows: 3, hint: '每行写「纯作品名 | 网站网址」，例如「作品名 | https://manga.bilibili.com/...」（左边只写纯作品名，别带「看一话」等动作词）。配好一次后，上面只写作品名或带话数就能直接认出。' },
   { group: '自主探索', path: 'exploration.interest', label: '最近对什么好奇', type: 'text', max: 160, rows: 2, hint: '留空则完全按角色人设和近期聊天自由探索。填写时可写想长期追的作品、网站或主题，多个主题可用换行、顿号或逗号分隔；只填作品名时会先核对来源，无法确认时会在探索卡片里等你选择。' },
   { group: '自主探索', path: 'exploration.offerShare', label: '让探索进展参与主动分享', type: 'bool', hint: '默认关闭。开启后，进展只是主动消息候选，仍走原有时段、额度和发送开关。' },
+  { group: '自主探索', path: 'exploration.web', label: '探索时搜索网页', type: 'bool', hint: '优先用 dsh-free-search，找不到结果时用 DSH 的 web_search。再用 web_fetch 读最多两页正文；仅搜到摘要时会标明。' },
+  { group: '自主探索', path: 'exploration.video', label: '探索时找视频', type: 'bool', hint: '每轮最多看一条。画面需要 dsh-video-storyboard 和支持图片的模型；抖音还需要取流配置。有字幕或转写时可退回文字，只有标题会标明。' },
   // ================================================================ 日常
   { group: '日常', path: 'enabled', label: '总开关', type: 'bool', hint: '关掉就一拍都不跑（插件还在，只是不动）' },
   { group: '日常', path: 'dryRun', label: '演练模式', type: 'bool', hint: '开：只判定、只记日志，不真的发。关：判定通过就发（还要下面那条也开着）' },
@@ -505,11 +498,22 @@ export const SCHEMA = [
   { group: '课表与考试', path: 'content.topics.examSoon', label: '快开考时提一句', type: 'bool', hint: '开（默认）：进考前窗口提一次，提醒带证件、别慌。每场只提一次' },
   { group: '课表与考试', path: 'content.topics.examSoonMin', label: '考前多久提一句', type: 'int', min: 5, max: 1440, unit: '分钟', dep: onTopic('examSoon'), hint: '默认 60 分钟' },
 
+  // ================================================================ 约定小本本（直出在「约定小本本」卡片内）
+  { group: '约定小本本', path: 'agreements.enabled', label: '约定小本本', type: 'bool', hint: '默认关闭。启用后，从配置的私聊捕捉有时间的未来事项。明确短时提醒可跳过普通消息间隔，仍遵守静默、忙碌、角色睡眠、每日上限和发送开关。' },
+  { group: '约定小本本', path: 'agreements.model', label: '约定抽取模型', type: 'str', max: 120, dep: dep('agreements.enabled', false), hint: '可填当前宿主供应商的轻量模型 ID。留空优先用同一供应商可用的 Flash、Mini、Lite 等轻量模型，否则用当前模型做短抽取。' },
+  { group: '约定小本本', path: 'agreements.maxItems', label: '小本本最多保留', type: 'int', min: 1, max: 24, unit: '条', dep: dep('agreements.enabled', false), hint: '默认 8 条。满了优先保留临近、明确请你提醒的事项。' },
+  { group: '约定小本本', path: 'agreements.aheadMin', label: '远期明确约定提前提醒', type: 'int', min: 0, max: 180, unit: '分钟', dep: dep('agreements.enabled', false), hint: '默认 10 分钟。明确要求的短时约定到点才提醒，普通事项到点后才跟进。' },
+  { group: '约定小本本', foldSection: '细节与时间换算', path: 'agreements.followUpMin', label: '约定到点后还能跟进多久', type: 'int', min: 0, max: 1440, unit: '分钟', dep: dep('agreements.enabled', false), hint: '默认 60 分钟。静默、忙碌、角色睡眠或额度限制仍有效。填 0 只在到点的这一分钟内补发。' },
+  { group: '约定小本本', foldSection: '细节与时间换算', path: 'agreements.expireHours', label: '到点后约定保留多久', type: 'int', min: 1, max: 168, unit: '小时', dep: dep('agreements.enabled', false), hint: '默认 24 小时。超过此时限从小本本清理。' },
+  { group: '约定小本本', foldSection: '细节与时间换算', path: 'agreements.shortWithinMin', label: '相距多久内按短时约定处理', type: 'int', min: 1, max: 720, unit: '分钟', dep: dep('agreements.enabled', false), hint: '默认 180 分钟，短时事项立即尝试抽取。日期未给具体时刻的按远期处理。' },
+  { group: '约定小本本', foldSection: '细节与时间换算', path: 'agreements.slowIntervalMin', label: '远期约定合并抽取间隔', type: 'int', min: 1, max: 120, unit: '分钟', dep: dep('agreements.enabled', false), hint: '默认 15 分钟，多条远期线索会合并抽取。' },
+  { group: '约定小本本', foldSection: '细节与时间换算', path: 'agreements.extractTimeoutMs', label: '约定抽取超时', type: 'int', min: 1000, max: 20000, unit: '毫秒', dep: dep('agreements.enabled', false), hint: '默认 5000 毫秒。只在有时间线索时调用宿主模型，不等这一轮抽取才回私聊。' },
+  { group: '约定小本本', foldSection: '细节与时间换算', path: 'agreements.soonMin', label: '「等会儿」按多久计算', type: 'int', min: 1, max: 60, unit: '分钟', dep: dep('agreements.enabled', false), hint: '默认 10 分钟。仅用在等会儿、待会儿、一会儿等没有数字的时间。' },
+  { group: '约定小本本', foldSection: '细节与时间换算', path: 'agreements.fewHoursMin', label: '「几小时后」按多久计算', type: 'int', min: 60, max: 360, unit: '分钟', dep: dep('agreements.enabled', false), hint: '默认 120 分钟。只用于没有给出确切数字的「几小时后」。' },
+  { group: '约定小本本', foldSection: '细节与时间换算', path: 'agreements.dateTime', label: '只说日期时的跟进时间', type: 'hm', unit: '时:分', dep: dep('agreements.enabled', false), hint: '按时:分填写（00:00–23:59），默认 18:00。只说今晚但没给具体几点时也参考它。' },
+
   // ================================================================ 高级（平时不用动）
   // 开开关的细节参数：调得不合适会直接影响体感，所以默认收起来。
-  { group: '高级', path: 'agreements.enabled', label: '约定小本本', type: 'bool', hint: '默认关闭。启用后，从配置的私聊捕捉有时间的未来事项。明确短时提醒可跳过普通消息间隔，仍遵守静默、忙碌、角色睡眠、每日上限和发送开关。' },
-  { group: '高级', path: 'agreements.model', label: '约定抽取模型', type: 'str', max: 120, dep: dep('agreements.enabled', false), hint: '可填当前宿主供应商的轻量模型 ID。留空优先用同一供应商可用的 Flash、Mini、Lite 等轻量模型，否则用当前模型做短抽取。' },
-  { group: '高级', path: 'agreements.maxItems', label: '小本本最多保留', type: 'int', min: 1, max: 24, unit: '条', dep: dep('agreements.enabled', false), hint: '默认 8 条。满了优先保留临近、明确请你提醒的事项。' },
   { group: '高级', path: 'exploration.feedback.enabled', label: '探索轻互动与好奇候选', type: 'bool', hint: '默认开启。按钮和聊热的分享只为下次选题提供有限参考；明确指定主题优先。' },
   { group: '高级', path: 'exploration.feedback.maxCandidates', label: '近期好奇候选最多保留', type: 'int', min: 1, max: 12, unit: '条', dep: dep('exploration.feedback.enabled', true), hint: '默认 6 条。新候选替换最旧的候选，不累加长期权重。' },
   { group: '高级', path: 'rules.backfill', label: '补记静默里说的话', type: 'bool', hint: '开（默认）：静默/断线期间TA说过的话，下一拍补算成「接住了我上一条」。关：只认这一拍之后的新消息' },
@@ -538,8 +542,6 @@ export const SCHEMA = [
   { group: '高级', path: 'rules.askProjectOnce', label: '问一次最近在忙的项目', type: 'bool', hint: '对当前主通道联系人只主动问一次；不催回复。读到相关回答才保存为本地记忆，近期聊天可参考。' },
   { group: '高级', path: 'exploration.mood', label: '探索心情', type: 'bool', hint: '探索时可顺手记一句感受，有效时长可在「时间间隔」调整。只影响已经决定要发的主动消息，不会主动多发一条。' },
   { group: '高级', path: 'content.topics.followCasualSilence', label: '检查闲聊或分享中的提醒约定', type: 'bool', hint: '默认关闭。开启后这几类消息也可检查是否含明确约定。单凭未回复不会追问。' },
-  { group: '高级', path: 'exploration.web', label: '探索时搜索网页', type: 'bool', hint: '优先用 dsh-free-search，找不到结果时用 DSH 的 web_search。再用 web_fetch 读最多两页正文；仅搜到摘要时会标明。' },
-  { group: '高级', path: 'exploration.video', label: '探索时找视频', type: 'bool', hint: '每轮最多看一条。画面需要 dsh-video-storyboard 和支持图片的模型；抖音还需要取流配置。有字幕或转写时可退回文字，只有标题会标明。' },
   { group: '高级', path: 'exploration.extraTools', label: '探索可调用的额外只读工具', type: 'str', max: 240, hint: '逗号分隔的宿主只读工具名（如 bilibili_hot, bilibili_search），让自主探索直接调用已装插件或 MCP 的查询工具；留空关闭。请仅填写只读查询工具，系统会自动拦截写/执行/发送类工具名。' },
   { group: '高级', path: 'exploration.builtinFeeds', label: '启用内置轻量结构化探索源', type: 'bool', hint: '默认关闭。开启后零浏览器开销直连 Bangumi 番剧日历、GitHub 开源热门、B站公开热榜与下方 RSS 订阅，省 Token 且不撞登录墙。' },
   { group: '高级', path: 'exploration.rssUrls', label: 'RSS / Atom 订阅地址', type: 'text', max: 600, rows: 2, dep: dep('exploration.builtinFeeds', true), hint: '可选：填公开 RSS/Atom 链接（多个用逗号或换行分隔，最多 6 个），开启内置轻量结构化探索源后生效。' },
@@ -1081,6 +1083,11 @@ export function explorationItemsForUi(cfg) {
 /** 自主探索下方「聊天接口切换」卡片的直出配置项。 */
 export function channelItemsForUi(cfg) {
   return groupItemsForUi(cfg, '聊天接口');
+}
+
+/** 「约定小本本」卡片内的直出配置项。 */
+export function agreementItemsForUi(cfg) {
+  return groupItemsForUi(cfg, '约定小本本');
 }
 
 /**

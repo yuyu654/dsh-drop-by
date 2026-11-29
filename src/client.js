@@ -812,6 +812,19 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__) {
         var today = st.today || {};
         var sent = dry ? today.sim || 0 : today.real || 0;
 
+        var ec = st.externalChat || {};
+        var primary = ec.primary || 'internal';
+        var channelCell = primary === 'internal'
+          ? {
+              k: '内部会话',
+              v: ec.sessionId ? (ec.sessionTitle || ec.sessionId.slice(0, 8)) : '未绑定',
+              note: st.mail && st.mail.enabled ? '邮箱开着' : '邮箱关着',
+            }
+          : {
+              k: primary === 'douyin' ? '抖音' : 'QQ',
+              v: st.send && st.send.peer ? st.send.peer : '没配',
+              note: st.mail && st.mail.enabled ? '邮箱开着' : '邮箱关着',
+            };
         var cells = [
           {
             k: '上一拍',
@@ -824,7 +837,7 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__) {
             v: last && last.llm ? (last.llm.via === 'host' ? last.llm.model || '宿主模型' : '命令行 CLI') : '—',
             note: last && last.llm && last.llm.provider ? last.llm.provider : '',
           },
-          { k: st.externalChat && st.externalChat.primary === 'douyin' ? '抖音' : 'QQ', v: st.send && st.send.peer ? st.send.peer : '没配', note: st.mail && st.mail.enabled ? '邮箱开着' : '邮箱关着' },
+          channelCell,
         ];
 
         return h(
@@ -999,22 +1012,40 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__) {
 
       function AgreementsCard(props) {
         var data = props.data;
-        if (!data) return null;
-        var items = data.items || [];
-        var date = new Intl.DateTimeFormat('zh-CN', { timeZone: data.timezone || 'Asia/Shanghai',
+        var settingItems = props.settingItems || [];
+        if (!data && !settingItems.length) return null;
+        var items = (data && data.items) || [];
+        var enabled = Boolean(data && data.enabled);
+        var date = new Intl.DateTimeFormat('zh-CN', { timeZone: (data && data.timezone) || 'Asia/Shanghai',
           month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
         return h('details', { className: 'pg-card pg-card-fold' },
           h('summary', { className: 'pg-card-title pg-card-sum' }, '约定小本本',
-            h('span', { className: 'pg-card-count' }, data.enabled ? items.length + ' 条' : '未开启')),
+            h('span', { className: 'pg-card-count' }, enabled ? items.length + ' 条' : '未开启')),
           h('div', { className: 'pg-guide-copy' },
-            !data.enabled ? h('div', { className: 'pg-row-hint' }, '在「高级」打开约定小本本。') : null,
             items.length ? h('ul', { className: 'pg-check-rows pg-notebook-list' }, items.map(function (item) {
               return h('li', { key: item.id },
                 h('div', null, h('strong', null, item.title),
                   h('div', { className: 'pg-row-hint' }, date.format(new Date(item.dueAt)) + (item.explicit ? ' · 已约提醒' : ' · 待跟进'))),
                 h('button', { type: 'button', className: 'pg-btn', disabled: props.busy,
                   'aria-label': '划掉 ' + item.title, onClick: function () { props.onDismiss(item.id); } }, '划掉'));
-            })) : data.enabled ? h('div', { className: 'pg-row-hint' }, '暂无待跟进事项。') : null));
+            })) : enabled ? h('div', { className: 'pg-row-hint' }, '暂无待跟进事项。') : null),
+          settingItems.length ? (function () {
+            var topItems = settingItems.filter(function (item) { return !item.foldSection; });
+            var foldedItems = settingItems.filter(function (item) { return Boolean(item.foldSection); });
+            return h('div', { className: 'pg-rows pg-exp-rows' },
+              topItems.map(function (item) {
+                return h(Row, { key: item.path, item: item, busy: props.saving, onSave: props.onSave });
+              }),
+              foldedItems.length ? h('details', { className: 'pg-exp-details pg-sub-fold' },
+                h('summary', { className: 'pg-exp-sum' },
+                  h('span', null, foldedItems[0].foldSection || '细节与时间换算'),
+                  h('span', { className: 'pg-card-count' }, foldedItems.length + ' 项')),
+                h('div', { className: 'pg-rows' }, foldedItems.map(function (item) {
+                  return h(Row, { key: item.path, item: item, busy: props.saving, onSave: props.onSave });
+                }))
+              ) : null
+            );
+          })() : null);
       }
 
       function AlertBar(props) {
@@ -1080,6 +1111,7 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__) {
         var [presets, setPresets] = useState(null);
         var [explorationItems, setExplorationItems] = useState([]);
         var [channelItems, setChannelItems] = useState([]);
+        var [agreementItems, setAgreementItems] = useState([]);
         var [hiddenItems, setHiddenItems] = useState([]);
         var [searchTags, setSearchTags] = useState([]);
         var [searchQuery, setSearchQuery] = useState('');
@@ -1148,6 +1180,7 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__) {
                 if (r[1].presets) setPresets(r[1].presets);
                 setExplorationItems(r[1].explorationItems || []);
                 setChannelItems(r[1].channelItems || []);
+                setAgreementItems(r[1].agreementItems || []);
                 setHiddenItems(r[1].hiddenItems || []);
                 if (Array.isArray(r[1].searchTags)) setSearchTags(r[1].searchTags);
                 setError('');
@@ -1175,6 +1208,7 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__) {
           if (data.presets) setPresets(data.presets);
           if (Array.isArray(data.explorationItems)) setExplorationItems(data.explorationItems);
           if (Array.isArray(data.channelItems)) setChannelItems(data.channelItems);
+          if (Array.isArray(data.agreementItems)) setAgreementItems(data.agreementItems);
           if (Array.isArray(data.hiddenItems)) setHiddenItems(data.hiddenItems);
           if (Array.isArray(data.searchTags)) setSearchTags(data.searchTags);
           setError('');
@@ -1826,7 +1860,7 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__) {
         var searchActive = Boolean(searchTokens.length || searchTag);
         var allVisibleItems = [];
         var seenSearchPaths = {};
-        [channelItems, explorationItems].forEach(function (arr) {
+        [channelItems, explorationItems, agreementItems].forEach(function (arr) {
           (arr || []).forEach(function (item) {
             if (item && item.path && !seenSearchPaths[item.path]) {
               seenSearchPaths[item.path] = true;
@@ -1889,7 +1923,7 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__) {
             items: diagnostic && diagnostic.items, error: diagnosticError, check: connectivity, preview: preview,
             pending: guidePending, running: state.running, saving: busy,
             onCheck: function () { testGuide('check'); }, onPreview: function () { testGuide('preview'); } }) : null,
-          state ? h(AgreementsCard, { data: state.agreements, busy: smallActionPending, onDismiss: function (id) {
+          state ? h(AgreementsCard, { data: state.agreements, settingItems: agreementItems, busy: smallActionPending, saving: busy, onSave: onSave, onDismiss: function (id) {
             applySmallAction('/agreements/dismiss', { id: id });
           } }) : null,
           state ? h(RecentReports, { data: diagnostic, error: diagnosticError, onReceiptChange: changeReceipt }) : null,

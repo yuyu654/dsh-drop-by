@@ -16,7 +16,7 @@ test('read, merge, route and send a real owned turn through the fake host', asyn
     fs.rmSync(dir, { recursive: true, force: true });
   });
   writeChatData('external-chat', { sessionId: 'shared', qqBinding: { peerId: 'qq' } });
-  const cfg = { channels: { primary: 'douyin', douyin: { peerSecUid: 'dy', pollSec: 30 } }, send: { timeoutMs: 5000 }, timezone: 'UTC' };
+  const cfg = { channels: { primary: 'douyin', douyin: { peerSecUid: 'dy', pollSec: 30 } }, send: { timeoutMs: 5000 }, timezone: 'UTC', perception: { anticheat: { skipFullscreen: false } } };
   const now = Date.now();
   const m = (text, offset) => ({ text, at: new Date(now - offset).toISOString(), from: 'them', kind: 'text' });
   const messages = [m('旧消息', 20000)];

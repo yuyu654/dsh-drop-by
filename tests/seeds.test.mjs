@@ -171,3 +171,19 @@ test('memoryPool 过滤 CCF-C/论文/拆功能点等项目焦虑记忆，pickSee
   });
   assert.match(picked.seed?.text || '', /推理小说/);
 });
+
+test('personaPool 过滤 QQ 聊天与语音规则段以及归属/聊内容等元约束', () => {
+  const persona = {
+    ok: true,
+    text: [
+      '## 我和真奈',
+      '- **我的特点与软肋**：喜欢百合、二次元二创、编程自动化。',
+      '  - **归属别搞反**：胃不好、不能喝冰的、胃药都是我的事；别反过来查你「没偷偷喝冰的吧」。',
+      '## QQ 聊天与语音',
+      '1. **聊内容就聊内容**：你发视频/文章时只聊内容本身，不在结尾硬拐「记得吃饭/别熬夜」。',
+    ].join('\n'),
+  };
+  const pPool = personaPool({ persona });
+  assert.equal(pPool.length, 1);
+  assert.match(pPool[0].text, /喜欢百合/);
+});

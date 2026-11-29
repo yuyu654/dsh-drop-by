@@ -232,11 +232,11 @@ test('内部会话列表、手动绑定已有会话、冷历史回填（忽略�
     archivedSessionIds: ['sess-archived'],
     sessionEvents: {
       'sess-old': [
-        { type: 'session/title', data: { title: '日常聊天' }, timestamp: now - 50000 },
-        { type: 'user/message', data: { content: [{ type: 'text', text: '今天好累啊' }] }, timestamp: now - 40000 },
-        { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: '辛苦啦，早点歇会儿。' }] } }, timestamp: now - 35000 },
-        { type: 'user/message', data: { source: { kind: 'plugin', plugin: 'dsh-drop-by', proactive: true }, content: [{ type: 'text', text: wrapProactivePrompt('你猜洗手池上沿小孔干嘛的') }] }, timestamp: now - 20000 },
-        { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: '你猜洗手池上沿那个小孔是干嘛的？' }] } }, timestamp: now - 18000 },
+        { type: 'session/title', data: { title: '日常聊天' }, time: now - 50000 },
+        { type: 'user/message', data: { content: [{ type: 'text', text: '今天好累啊' }] }, time: now - 40000 },
+        { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: '辛苦啦，早点歇会儿。' }] } }, time: now - 35000 },
+        { type: 'user/message', data: { source: { kind: 'dsh-drop-by' }, content: [{ type: 'text', text: wrapProactivePrompt('你猜洗手池上沿小孔干嘛的') }] }, time: now - 20000 },
+        { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: '你猜洗手池上沿那个小孔是干嘛的？' }] } }, time: now - 18000 },
       ],
     },
     connectionReject: (req) => (req.headers?.['x-deny'] ? 403 : null),
@@ -265,10 +265,12 @@ test('内部会话列表、手动绑定已有会话、冷历史回填（忽略�
   assert.equal(chatBinding().sessionId, 'sess-old');
   assert.equal(bound.json.state.externalChat.sessionTitle, '日常聊天');
 
-  // 冷历史回填正确：主动触发 prompt 不被当成用户消息
+  // 冷历史回填正确：主动触发 prompt 不被当成用户消息，且正确读取 DSH 的 event.time（不误写成 Date.now()）
   const st = readInternalState('sess-old');
   assert.equal(st.incoming.text, '今天好累啊');
+  assert.equal(st.incoming.ts, now - 40000);
   assert.equal(st.outgoing.text, '你猜洗手池上沿那个小孔是干嘛的？');
+  assert.equal(st.outgoing.lastAt, now - 18000);
   assert.deepEqual(st.dialogue.map((d) => [d.who, d.text]), [
     ['her', '今天好累啊'],
     ['me', '辛苦啦，早点歇会儿。'],
@@ -379,12 +381,17 @@ test('内部会话一键新建、实时事件监听、主动发送（followup + 
   assert.equal(sent.ok, true, sent.error);
   assert.equal(h.followups.length, 1);
   assert.equal(h.followups[0].sessionId, sid);
-  assert.equal(h.followups[0].msg.source.plugin, 'dsh-drop-by');
+  assert.equal(typeof h.followups[0].msg.id, 'string');
+  assert.ok(h.followups[0].msg.id.length > 0);
+  assert.equal(h.followups[0].msg.role, 'user');
+  assert.equal(h.followups[0].msg.timestamp, undefined);
+  assert.deepEqual(h.followups[0].msg.source, { kind: 'dsh-drop-by' });
   assert.match(h.followups[0].msg.content[0].text, /晚上记得早点睡哦/);
   assert.deepEqual(h.flushed, [sid]);
 
-  // 宿主把这条主动触发作为 user/message 广播回来时，不污染 incoming
-  h.emit({ id: sid }, { type: 'user/message', timestamp: Date.now(), data: { turn: 2, source: { kind: 'plugin', plugin: 'dsh-drop-by', proactive: true }, content: h.followups[0].msg.content } });
+  // 宿主把这条主动触发和系统上下文快照作为 user/message 广播回来时，不污染 incoming
+  h.emit({ id: sid }, { type: 'user/message', timestamp: Date.now(), data: { turn: 2, source: { kind: 'dsh-drop-by' }, content: h.followups[0].msg.content } });
+  h.emit({ id: sid }, { type: 'user/message', timestamp: Date.now() + 10, data: { turn: 2, source: { kind: 'time-context', form: 'snapshot' }, content: [{ type: 'text', text: 'Time sampled while preparing turn 2, step 1: 2026-11-29T09:00:00+08:00' }] } });
   h.emit({ id: sid }, { type: 'assistant/message', timestamp: Date.now() + 100, data: { turn: 2, message: { content: [{ type: 'text', text: '晚上记得早点睡哦～' }] } } });
   h.emit({ id: sid }, { type: 'turn/end', data: { turn: 2 } });
 

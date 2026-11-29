@@ -238,7 +238,7 @@ export function explorationDiscoveryId(topic, discovery, source) {
   return createHash('sha256').update(JSON.stringify([topic, normalized, source?.url || ''])).digest('hex').slice(0, 24);
 }
 
-const MOOD_EMOTION = /闷|烦|憋|顺|累|急|慌|堵|沉|虚|空|爽|高兴|兴奋|低落|泄气|来劲|没劲|踏实|上头|发怵|打鼓|稳|困|委屈|暖|松|得意|满足|欣慰|心虚|不甘|没底/;
+const MOOD_EMOTION = /闷|烦|憋|顺|累|急|慌|堵|沉|虚|空|爽|高兴|开心|兴奋|低落|泄气|来劲|没劲|踏实|上头|发怵|打鼓|稳|困|委屈|暖|松|得意|满足|欣慰|心虚|不甘|没底|好笑|紧张|有趣|好玩|心疼|期待|好奇|放松|感动|唏嘘|无语/;
 const MOOD_SPECIFIC = /[0-9A-Za-z]|术语|模型|参数|公式|阈值|积分|导数|方程|推导|视频|标题|正文|资料|论文|接口|插件|代码|限电|插排|数据|实验|算法|文献|搜索|链接|服务器|抓取|报告|题目|课件|作业/;
 
 /**
@@ -252,7 +252,9 @@ const MOOD_SPECIFIC = /[0-9A-Za-z]|术语|模型|参数|公式|阈值|积分|导
 export function toneOf(text, max = 12) {
   const s = line(text, 200);
   if (!s) return '';
-  const clauses = s.split(/[，。；！？、,;!?]/).map((x) => x.trim()).filter(Boolean);
+  // 先去掉成对引号内的对白（如「嗯？」），避免引号里的问号把整句拦腰截断成「」堵回来的场面」
+  const scrubbed = s.replace(/「[^」]*」|『[^』]*』|“[^”]*”/g, '');
+  const clauses = scrubbed.split(/[，。；！？、,;!?]/).map((x) => x.replace(/^[」』”’"']+|[「『“‘"']+$/g, '').trim()).filter(Boolean);
   const kept = clauses.filter((c) => !MOOD_SPECIFIC.test(c) && MOOD_EMOTION.test(c));
   let pick = kept.length ? kept[kept.length - 1] : '';
   if (!pick) {
@@ -286,7 +288,7 @@ export function explorationToneHint(ctx, timing) {
   const portrait = line(ctx?.portraitMood, 160);
   if (!tone && !portrait) return '';
   const her = ctx.her;
-  const recent = ['qq', 'douyin'].includes(her?.lastChannel) && her.lastAgoSec != null && her.lastAgoSec >= 0 && her.lastAgoSec <= Number(timing?.moodReplyAgeMin ?? 30) * 60
+  const recent = ['qq', 'douyin', 'internal'].includes(her?.lastChannel) && her.lastAgoSec != null && her.lastAgoSec >= 0 && her.lastAgoSec <= Number(timing?.moodReplyAgeMin ?? 30) * 60
     ? line(her.lastText, 120)
     : '';
   const reply = /^(?:嗯+|哦+|好+|行|知道了|收到)[。！!～~\s]*$/.test(recent) ? '' : recent;
@@ -696,10 +698,10 @@ export async function exploreRound({ persona, previous, interest = '', focusTopi
     newInterest && mode === 'research' ? '这轮优先按 interest 开一个新题，找到合适的主题时用 action="start"。' : '',
     retry ? '本轮已确认换源，只处理刚才同一个检索主题。有原研究题就继续，拿不到正文时诚实记录，可选择 skip。' :
       '有合适的兴趣就从人设选；可继续已有线索，也可换题。没有可推进的内容或人设只有口吻没有兴趣，就跳过。',
-    '只输出一行 JSON：{"action":"start|continue|skip","topic":"题目","progress":"这轮实际想明白的一点","next":"下一步可想什么","share":"可选的一句聊天素材，没意思留空"' +
+    '只输出一行 JSON：{"action":"start|continue|skip","topic":"题目","progress":"这轮实际想明白的一点","details":"可选的本轮剧情、对白、人物与细节摘录（有实际画面或正文时写具体，供聊天回答追问，200-500字）","checkpoint":"可选的阅读进度位置（如第002话 约40%）","next":"下一步可想什么","share":"可选的一句聊天素材，没意思留空"' +
       (sources.length ? ',"progressSourceIndex":null,"sourceIndex":null' : '') +
       (includeMood ? ',"mood":"按人设写本轮真实进展带来的一点感受和缘由，没感觉留空"' : '') +
-      '}。continue 保留原题；skip 只写 action。每个字段简短。',
+      '}。continue 保留原题；skip 只写 action。progress/next/share 保持简短，details 可写具体细节。',
     JSON.stringify({ persona: persona.text.slice(0, 16_000), interest: line(interest, 160),
       thread: working.thread, ...(memorySummary.length ? { explorationMemories: memorySummary } : {}),
       requestedTopic: pinnedTopic, ...(feedback.prefer ? { recentCuriosity: feedback.prefer } : {}),
@@ -749,17 +751,22 @@ export async function exploreRound({ persona, previous, interest = '', focusTopi
   }
   const share = line(value.share, 100);
   const previousEntry = action === 'continue' ? working.thread : null;
+  const selectedRawSource = Number.isInteger(value.progressSourceIndex) ? sources[value.progressSourceIndex] : null;
   const selectedSource = Number.isInteger(value.progressSourceIndex) ? links[value.progressSourceIndex] : null;
   const progressSource = evidenceOf(selectedSource) ? selectedSource :
     (!links.length || value.progressSourceIndex === null ? null : undefined);
   const readContent = /正文|画面|口播|字幕/.test(evidenceOf(progressSource));
   const checkpoint = (readContent && line(value.checkpoint, 100)) || previousEntry?.checkpoint;
   const discovery = line(value.discovery, 120);
+  const details = line(value.details, 700) ||
+    (readContent && selectedRawSource?.content ? line(selectedRawSource.content, 700) : '') ||
+    (action === 'continue' ? previousEntry?.details : '');
   const waitingFor = Object.hasOwn(value, 'waitingFor') ? line(value.waitingFor, 120) : previousEntry?.waitingFor;
   const entry = { topic, progress, next, at: now,
     ...(oneShotFocus || previousEntry?.pinnedOnce ? { pinnedOnce: true } : {}),
     ...(progressSource !== undefined ? { progressSource } : {}), ...(links.length ? { sources: links } : {}),
-    ...(checkpoint ? { checkpoint } : {}), ...(discovery ? { discovery } : {}), ...(waitingFor ? { waitingFor } : {}) };
+    ...(checkpoint ? { checkpoint } : {}), ...(discovery ? { discovery } : {}),
+    ...(details ? { details } : {}), ...(waitingFor ? { waitingFor } : {}) };
   state.notes = appendExplorationNote(old.notes, [old.thread, old.leisure, entry]);
   const reinforcedIds = recalledMemories
     .filter((m) => matchesInterest(topic, m.topic) === true || m.topic === topic)

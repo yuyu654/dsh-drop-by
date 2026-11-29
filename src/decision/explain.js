@@ -104,6 +104,7 @@ const reasons = {
   NO_CHITCHAT_COOLDOWN: ['随口话最近多次没被接住，暂时停一会儿。', TIMING],
   CHITCHAT_NO_MODEL: ['随口话需要模型，这次模型没有就绪。', `${CHECK} → 连通测试`],
   CHITCHAT_GUARD_REJECTED: ['随口话草稿没通过字数、口吻或重复检查。', PACE],
+  CHITCHAT_REPEAT_SKIP: ['随口话和最近几条套话重复，这一拍跳过不发。', PACE],
   CHITCHAT_NO_OUTPUT: ['模型这次没写出可用的随口话。', `${CHECK} → 连通测试`],
   LLM_NOT_READY: ['这一拍没有可用的模型来写草稿。', `${CHECK} → 连通测试`],
   LLM_NO_OUTPUT: ['模型这次没有写出可用的草稿。', `${CHECK} → 连通测试`],

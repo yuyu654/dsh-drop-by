@@ -30,7 +30,7 @@ import { recordActionOutbound } from '../chat/action-proposal.js';
 import { appendEmotionInbox } from './emotion-sync.js';
 import { buildContext, selfMtime, lastHerMessage } from "./context.js";
 import { topicCandidates, withForwardContent, fishStale, tierOfSlot, answerableOn, agreementTopic } from "./topics.js";
-import { chitchatGate, chitchatTopic, noteChitchatSent, bareRemainingToday, chitchatYield, chitchatJudgeNo } from "./chitchat.js";
+import { chitchatGate, chitchatTopic, noteChitchatSent, bareRemainingToday, chitchatYield, chitchatJudgeNo, recentChitchatTexts, reviewChitchatDraft } from "./chitchat.js";
 import { restFor } from "./bedtime.js";
 import { characterRestAt, WIND_DOWN_HINT, WOKEN_HINT } from "./character-rest.js";
 import { closingCooldownActive, isHotChat } from "../chat/chat-rhythm.js";
@@ -735,6 +735,61 @@ export async function tick({
         if (moodEligible && !topic?.evidence?.actionRetry && verdict?.ok && verdict.say === true) {
           content = await styleApprovedDraft({ draft: content, ctx: toneCtx, persona, generate: gen, timing: cfg.exploration,
             validate: (draft) => composeDraft({ ctx, draft, cfg, topic }) });
+        }
+        if (content.ok && topic?.slot === 'chitchat' && typeof gen === 'function') {
+          const recentTexts = recentChitchatTexts(st, 3, { now });
+          const reviewOpts = {
+            recentTexts,
+            persona,
+            cfg,
+            generate: gen,
+            validate: (draft) => composeDraft({ ctx, draft, cfg, topic }),
+            maxChars: topic?.evidence?.maxChars || 40,
+            allowBare: topic?.evidence?.allowBare === true,
+            bareLeft: Number(topic?.evidence?.bareLeft) || 0,
+          };
+          const rev = await reviewChitchatDraft({ ...reviewOpts, draft: content });
+          d.chitchat = { ...(d.chitchat || {}), review: { action: rev.action, reason: rev.reason || '' } };
+          if (!rev.ok) {
+            // 撞套话时不让轻模型代笔改正文，而是带着退回原因打回给带完整人设的 compose 重写 1 次
+            const retryTopic = {
+              ...topic,
+              evidence: {
+                ...(topic.evidence || {}),
+                reviewRetryReason: rev.reason || '与近期随口话套话重复',
+                reviewRejectedDraft: content.text || '',
+              },
+            };
+            const retried = await compose({
+              ctx: d.track === 'proactive' ? { ...toneCtx, signals: null, screen: null } : ctx,
+              topic: retryTopic,
+              persona,
+              cfg,
+              now,
+              st,
+              generate: gen,
+              llmReady,
+            });
+            if (retried?.ok && retried.text && retried.text !== content.text) {
+              const rev2 = await reviewChitchatDraft({ ...reviewOpts, draft: retried });
+              d.chitchat.review = {
+                ...d.chitchat.review,
+                retried: true,
+                retryAction: rev2.action,
+                retryReason: rev2.reason || '',
+              };
+              if (rev2.ok) {
+                content = rev2.action === 'rewrite' && rev2.draft ? rev2.draft : retried;
+              } else {
+                content = { ok: false, source: retried.source, slot: 'chitchat', reason: 'CHITCHAT_REPEAT_SKIP', reviewReason: rev2.reason || rev.reason || '' };
+              }
+            } else {
+              d.chitchat.review = { ...d.chitchat.review, retried: true, retryAction: 'failed' };
+              content = { ok: false, source: content.source, slot: 'chitchat', reason: 'CHITCHAT_REPEAT_SKIP', reviewReason: rev.reason || '' };
+            }
+          } else if (rev.action === 'rewrite' && rev.draft) {
+            content = rev.draft;
+          }
         }
         if (!content.ok) {
           d.decision = 'skip';

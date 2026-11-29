@@ -271,10 +271,15 @@ export async function openCdpTab({ port = 9223, autostart = false, scriptPath = 
             }
           });
           const visibleImg = imgs.some((img) => {
+            const src = String(img.src || '');
+            if (/keymap|loading|placeholder|icon|logo/i.test(src)) return false;
+            const st = getComputedStyle(img);
+            if (st.display === 'none' || st.visibility === 'hidden' || Number(st.opacity) === 0) return false;
             const r = img.getBoundingClientRect();
             return img.complete && img.naturalWidth >= 200 && img.naturalHeight >= 200 && r.width >= 200 && r.height >= 200 && r.bottom > 0 && r.top < vh;
           });
-          return { reader: isManga || canvases.length > 0, ready: visibleCanvas || visibleImg };
+          // B 站漫画等 canvas 阅读器优先等待可见画布真正绘制出像素，不被静态引导图提前短路
+          return { reader: isManga || canvases.length > 0, ready: (isManga && canvases.length > 0) ? visibleCanvas : (visibleCanvas || visibleImg) };
         })()`,
       }, 4000).catch(() => null);
       const val = check?.result?.value;
@@ -307,7 +312,9 @@ export async function openCdpTab({ port = 9223, autostart = false, scriptPath = 
           for (const el of document.querySelectorAll('div, main, section, article')) {
             if (el.scrollHeight <= el.clientHeight + 20) continue;
             const st = getComputedStyle(el);
-            if (!/auto|scroll|overlay/.test(st.overflowY || '')) continue;
+            const cls = String(el.className || '');
+            const isCustomScroller = /ps-container|\bps\b|scroll/i.test(cls) || el.scrollTop > 0;
+            if (!/auto|scroll|overlay/.test(st.overflowY || '') && !isCustomScroller) continue;
             const r = el.getBoundingClientRect();
             if (r.width >= 240 && r.height >= 240 && r.width * r.height > bestArea) { best = el; bestArea = r.width * r.height; }
           }
@@ -334,8 +341,9 @@ export async function openCdpTab({ port = 9223, autostart = false, scriptPath = 
       } catch { /* screenshot optional */ }
       return null;
     };
-    // 阅读页空画布截屏：无工具栏约 14KB，带上下工具栏约 32–35KB；实际渲染出漫画画格通常 65–140KB
-    const READER_MIN_BYTES = 45_000;
+    // 阅读页纯黑/纯白空画布截屏通常 10–20KB；留白较多的漫画页（如第 1 页/过渡页）可达 25–42KB，
+    // 阈值定在 24KB 既能挡住真正未渲染的空画布，又避免误杀高留白漫画页。
+    const READER_MIN_BYTES = 24_000;
     screenshot = await captureOnce();
     if (isReader && screenshot && screenshot.data.length < READER_MIN_BYTES && retryBlank) {
       for (let attempt = 0; attempt < 3; attempt++) {
@@ -370,6 +378,7 @@ export async function openCdpTab({ port = 9223, autostart = false, scriptPath = 
       totalLinks: selected.totalLinks,
       scrollPercent: Number.isFinite(Number(val.scrollPercent)) ? Number(val.scrollPercent) : 0,
       screenshot,
+      screenshotBytes: screenshot?.data?.length || 0,
       blankCanvas,
     };
   };
@@ -407,7 +416,9 @@ export async function openCdpTab({ port = 9223, autostart = false, scriptPath = 
           for (const el of document.querySelectorAll('div, main, section, article')) {
             if (el.scrollHeight <= el.clientHeight + 20) continue;
             const st = getComputedStyle(el);
-            if (!/auto|scroll|overlay/.test(st.overflowY || '')) continue;
+            const cls = String(el.className || '');
+            const isCustomScroller = /ps-container|\bps\b|scroll/i.test(cls) || el.scrollTop > 0;
+            if (!/auto|scroll|overlay/.test(st.overflowY || '') && !isCustomScroller) continue;
             const r = el.getBoundingClientRect();
             const area = r.width * r.height;
             if (r.width >= 240 && r.height >= 240 && area > bestArea) {
@@ -719,7 +730,7 @@ export async function runBrowserExploreLoop({
       const prev = collected[idx];
       if (entry.evidence === '网页画面') {
         if (prev.evidence === '网页画面' && prev.content && entry.content && !prev.content.includes(entry.content.slice(0, 60))) {
-          collected[idx] = { ...entry, content: `${prev.content}\n${entry.content}`.slice(0, 2800) };
+          collected[idx] = { ...entry, content: `${prev.content}\n${entry.content}`.slice(0, 6000) };
         } else {
           collected[idx] = entry;
         }
@@ -756,7 +767,9 @@ export async function runBrowserExploreLoop({
         '- {"action":"click_text","text":"下一话"}（点击页面里非链接按钮，如「下一话」「下一章」「展开全部」）',
         '- {"action":"scroll","direction":"down"}（向下/向上翻一屏；也可传 "direction":"top" 回到开头第1页，或传 "ratio":0.4 一步滑到上次看到的百分比位置）',
         '- {"action":"look","prompt":"想重点看清画面里的什么"}（把当前页面截图/漫画图片发给识图模型阅读）',
-        '- {"action":"done","summary":"本轮在网站里实际看到的收获（2-4句）"}（拿到足够素材就尽早收尾，别浪费步数）',
+        '- {"action":"done","summary":"本轮在网站里实际看到的收获（详细概括人物、对白与情节，3-6句）"}（读够连贯情节再收尾，别只看零散一两格就结束）',
+        '看漫画/长文阅读页时：若刚打开就落在中间位置且没有对应进度记录，先用 {"action":"scroll","direction":"top"} 回到开头，再顺着连续向下滚动并调用 look 看 3–6 屏，确保连贯读懂人物、对白与情节。',
+        '注意：漫画阅读页的 text 通常只有工具栏和页码（如「26 45P 显示工具栏」），画面内容全在截屏里；只要 hasScreenshot=true 且 blankCanvas=false，就必须调用 look 识图读画格，不要把短 text 误判成「正文没展开」。',
         pinnedTopic || interest ? `本轮目标：${pinnedTopic || interest}。若指定了具体作品，只看该作品，不要偏题。` : '',
         memoryHint ? `上次探索记忆（请顺着上次进度继续往下看，避免重复停留在已看过的内容）：\n${memoryHint}` : '',
         step >= limit - 2 ? '已接近步数上限，请立刻输出 {"action":"done","summary":"..."} 收尾。' : '',
@@ -771,6 +784,7 @@ export async function runBrowserExploreLoop({
             totalLinks: currentView.totalLinks || (currentView.links || []).length,
             scrollPercent: currentView.scrollPercent ?? 0,
             hasScreenshot: Boolean(currentView.screenshot),
+            blankCanvas: Boolean(currentView.blankCanvas),
           } : null,
           recentTrace: trace.slice(-6),
         }),
@@ -782,7 +796,7 @@ export async function runBrowserExploreLoop({
         if (cmd?.summary && currentView?.url && (!allowDocumentUrl || currentView.text || currentView.sawImage)) {
           const prev = collected.find((x) => x.url === currentView.url);
           const merged = prev?.content
-            ? `${String(cmd.summary).trim()}\n${prev.content}`.slice(0, 2800)
+            ? `${String(cmd.summary).trim()}\n${prev.content}`.slice(0, 6000)
             : String(cmd.summary).slice(0, 2400);
           recordSource({
             url: currentView.url,
@@ -940,7 +954,8 @@ export async function runBrowserExploreLoop({
           if (refreshed) currentView = { ...refreshed, sawImage: currentView.sawImage };
         }
         if (currentView.blankCanvas) {
-          trace.push({ step, action: 'look', ok: false, reason: '当前页面画布仍在加载（空白画面），已跳过本次识图；可尝试向下滚动、重新打开页面或改看其他内容' });
+          calls.push('vision:skip_blank');
+          trace.push({ step, action: 'look', ok: false, screenshotBytes: currentView.screenshotBytes || 0, reason: '当前页面画布仍在加载（空白画面），已跳过本次识图；可尝试向下滚动、重新打开页面或改看其他内容' });
           continue;
         }
         const buffers = [];
@@ -966,15 +981,18 @@ export async function runBrowserExploreLoop({
         const obs = await observeImage({
           images: attachments,
           prompt: [
-            String(cmd.prompt || '请用 2–3 句中文描述页面或漫画画面里实际看到的内容、角色与文字。').slice(0, 240),
+            String(cmd.prompt || '请详细描述当前漫画或网页画面：完整抄录可见的气泡对白与旁白文字、标出人物外貌/表情/动作，以及这一屏发生了什么。').slice(0, 260),
             '只写实际看到的细节，不要猜测画面外的情节。看不清就只回答「画面信息不足」。',
           ].join('\n'),
         });
         if (obs?.ok && obs.text && !/画面信息不足/.test(obs.text)) {
           currentView.sawImage = true;
-          const visualText = `画面观察：${obs.text.trim().slice(0, 500)}${currentView.text ? `\n页面文字：${currentView.text.slice(0, 1200)}` : ''}`;
+          const prevSameUrl = collected.find((x) => x.url === currentView.url && x.evidence === '网页画面');
+          const posLabel = Number.isFinite(Number(currentView.scrollPercent)) ? `[位置 ${currentView.scrollPercent}%] ` : '';
+          const pageHint = !prevSameUrl && currentView.text ? `\n页面文字：${currentView.text.slice(0, 240)}` : '';
+          const visualText = `${posLabel}画面观察：${obs.text.trim().slice(0, 700)}${pageHint}`;
           recordSource({ url: currentView.url, title: currentView.title || currentView.url, evidence: '网页画面', content: visualText });
-          trace.push({ step, action: 'look', ok: true, observation: obs.text.trim().slice(0, 240) });
+          trace.push({ step, action: 'look', ok: true, scrollPercent: currentView.scrollPercent ?? 0, observation: obs.text.trim().slice(0, 320) });
         } else {
           trace.push({ step, action: 'look', ok: false, reason: obs?.reason || '画面信息不足' });
         }

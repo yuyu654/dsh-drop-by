@@ -81,7 +81,7 @@ test('远期线索合并限频，短时不排在远期队尾，划掉后保持�
 
 test('设置回显及容量生效，专用到点通道只为明确短时约定跳过普通间隔', async (t) => {
   const { saveConfig, loadConfig, loadState, saveState } = await import('../src/settings/config.js');
-  const { listForUi, applyChange } = await import('../src/settings/settings.js');
+  const { listForUi, agreementItemsForUi, applyChange } = await import('../src/settings/settings.js');
   const { tickDueAgreement } = await import('../src/decision/engine.js');
   const { writeChatData } = await import('../src/channels/douyin-im.js');
   writeChatData('agreements', { items: ['额外备忘', '更远备忘'].map((title, index) => ({
@@ -101,7 +101,9 @@ test('设置回显及容量生效，专用到点通道只为明确短时约定�
   assert.ok(change.ok);
   saveConfig(change.cfg);
   const actual = loadConfig();
-  assert.equal(listForUi(actual).flatMap(group => group.items).find(row => row.path === change.path).value, 2);
+  assert.equal(agreementItemsForUi(actual).find(row => row.path === change.path).value, 2);
+  assert.equal(agreementItemsForUi(actual).length, 12);
+  assert.equal(listForUi(actual).flatMap(group => group.items).some(row => row.path.startsWith('agreements.')), false);
   assert.equal(listAgreements(actual, now).length, 2);
 
   saveState({ day: '2026-11-22', real: { todaySent: 1, lastSendAt: now - 1000 } });
@@ -196,7 +198,7 @@ test('抖音只把新收的私信交给小本本，未等待会话回复也可�
   t.mock.method(Date, 'now', () => now);
   const peer = 'MS4w-fake';
   const base = { quietHours: [], channels: { primary: 'douyin', douyin: { enabled: true, peerSecUid: peer } },
-    agreements: { enabled: true } };
+    agreements: { enabled: true }, perception: { anticheat: { skipFullscreen: false } } };
   saveConfig(base);
   writeChatData('agreements', { items: [] });
   writeChatData('external-chat', { sessionId: 'fake-douyin' });

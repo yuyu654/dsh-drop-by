@@ -357,6 +357,7 @@ export function registerPluginSessionHooks({
           const rawText = idx >= 0 ? payload.content[idx].text : textFromContent(payload.content);
           const trimmed = String(rawText || '').trim();
           if (trimmed && !isProactiveInternalText(trimmed) &&
+              payload.source?.kind !== pluginName &&
               payload.source?.plugin !== pluginName && payload.source?.proactive !== true &&
               !trimmed.startsWith('<qq_reply_context>') && !trimmed.startsWith('<external_reply_context>')) {
             const context = await buildReplyContext(ctx, {
@@ -371,7 +372,7 @@ export function registerPluginSessionHooks({
           }
         }
         const toolCap = Math.max(0, Math.trunc(Number(cfg.rules?.chatSession?.maxToolCallsPerTurn) || 0));
-        const isInternalControlMsg = payload?.source?.plugin === pluginName || payload?.source?.proactive === true || payload?.source?.source === 'tool-limit';
+        const isInternalControlMsg = payload?.source?.kind === pluginName || payload?.source?.plugin === pluginName || payload?.source?.proactive === true || payload?.source?.source === 'tool-limit';
         if (toolCap > 0 && !isInternalControlMsg && payload?.sessionId && isBoundChatSession(payload.sessionId)) {
           const ac = new AbortController();
           if (signal) {

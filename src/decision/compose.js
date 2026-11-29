@@ -9,6 +9,7 @@
 // guard() 是最后一道闸：过了 guard 才算「可以发」。它同时是人格红线的落地
 // （不承认 AI、不写括号动作、不列清单、不泄露内部路径）。
 import { PERSONA_FACT_RULE } from './judge.js';
+import { BARE_GREETING_RE, recentChitchatTexts } from './chitchat.js';
 import { generate, llmAvailable } from './llm.js';
 import { SLOTS } from './topics.js';
 import { signalFacts } from '../perception/signals.js';
@@ -101,9 +102,9 @@ export function guard(text, cfg, ctx = null, opts = {}) {
     code: 'FALSE_ATTRIBUTION', why: '把未见于用户原话的细节归给了用户。按出处重写，自己的推演用第一人称。',
   });
 
-  // 随口说话专用：裸的「在吗」是兜底，不是默认（没有别的信息时它最像敷衍）。
-  if (opts.bare === true && !opts.allowBare && /^(在吗|在么|在不在|睡了吗|睡着了没|人呢)[？?。！!~～\s]*$/.test(t)) {
-    violations.push({ code: 'CHITCHAT_BARE', why: '只有一句「在吗」：换成一个具体的东西，别拿空招呼当默认' });
+  // 随口说话专用：裸的「在吗/干嘛呢」额度用完后拦住，不拿空招呼当默认。
+  if (opts.bare === true && !opts.allowBare && BARE_GREETING_RE.test(t)) {
+    violations.push({ code: 'CHITCHAT_BARE', why: '只有一句空招呼（如在吗/干嘛呢）：换成一个具体的东西，别拿空招呼当默认' });
   }
 
   if (!t) violations.push({ code: 'EMPTY', why: '空内容' });
@@ -727,9 +728,21 @@ export function buildChitchatPrompt({ ctx, topic, persona, cfg, feedback, st = {
   // 两个素材同一拍，模型最爱干的事就是缝成一句。
   const conv = seed ? '' : (topic?.evidence?.conversation || '');
   const convBlock = conv ? `你们最近聊到的：${conv}` : '';
-  const samples = styleSamples(ctx, 2, cfg);
   const allowBare = topic?.evidence?.allowBare === true;
   const bareMax = Math.max(1, Number(topic?.evidence?.barePerDay ?? cfg?.rules?.chitchat?.barePerDay ?? 1) || 1);
+  const recentChit = recentChitchatTexts(st, 3, { now: nowTs });
+  const recentChitBlock = recentChit.length
+    ? [
+        '你最近发过的随口话（严禁撞同样的起手、套话或连续堆砌相同的软句尾）：',
+        ...recentChit.map((line, i) => `${i + 1}. ${line}`),
+      ].join('\n')
+    : '';
+  const retryReason = String(topic?.evidence?.reviewRetryReason || '').trim();
+  const rejectedDraft = String(topic?.evidence?.reviewRejectedDraft || '').trim();
+  const retryBlock = retryReason
+    ? `【发前质检退回重写】上一版草稿${rejectedDraft ? `「${rejectedDraft}」` : ''}因「${retryReason}」被退回。请彻底换一个切入点按你的人设重写一句${allowBare ? '，或者直接发一句干脆的轻招呼（如「干嘛呢」「忙啥呢」「在吗」）' : ''}；绝不要把被退回的套话换个近义词重复。`
+    : '';
+  const samples = styleSamples(ctx, 2, cfg);
   const mins = (() => {
     try { return Number(String(ctx.clock || '').slice(0, 2)) * 60 + Number(String(ctx.clock || '').slice(3, 5)); } catch { return 12 * 60; }
   })();
@@ -753,20 +766,24 @@ export function buildChitchatPrompt({ ctx, topic, persona, cfg, feedback, st = {
     nameBlock,
     convBlock,
     recentOutBlock,
+    recentChitBlock,
+    retryBlock,
     '',
     '【这一条要写成什么样】',
     seed ? '' : explorationToneHint(ctx),
     ctx.characterWindDown ? `${WIND_DOWN_HINT} 整条最多 ${maxChars} 字。`
       : `1. 一到两句，总共不超过 ${maxChars} 字。短是这条的全部。想分成两条说，两段中间空一行（每条各自不超过 ${maxChars} 字，最多两条）。`,
-    '2. 必须落在一个具体的东西上：一件小事、一个念头、一个她身上的细节、一个时间点。「想你了」这种空句不算。',
+    allowBare
+      ? '2. 选聊小事时，落在一个具体的东西上（一件小事、一个念头、一个细节）；若选轻招呼，直接短敲一句即可，不必硬凑理由。'
+      : '2. 必须落在一个具体的东西上：一件小事、一个念头、一个她身上的细节、一个时间点。「想你了」这种空句不算。',
     '3. 不要总结、不要讲道理、不要提问轰炸；最多一个轻问，或者干脆只是陈述。',
     night
       ? '4. 现在偏晚：写成陈述句，不要问句——她要是睡了，早上看到是暖的；醒着也不被问题压着。'
       : '4. 白天可以带一句轻问（问她这会儿在干什么、吃了没），但只问一件。',
     '5. 主语只能是「你」或「我」。不许用「人」「大家」「我们」当主语。',
     allowBare
-      ? `6. 如果一时想不出具体小事，或者就想轻敲她一下看看人在不在，也可以直接发一句简单的轻招呼（如「在吗」「在干嘛」「人呢」「睡了没」），每天最多 ${bareMax} 次，不必硬找借口。`
-      : '6. 不许「在吗」「睡了吗」单独成句——那是空的招呼，不是话。',
+      ? `6. 轻招呼与聊小事平起平坐：没啥具体新事时，直接短敲一句轻招呼（如「在吗」「干嘛呢」「在干嘛」「忙不忙」「忙啥呢」「人呢」），每天最多 ${bareMax} 次，反而比硬找借口说「我闲得慌」自然。`
+      : '6. 不许「在吗」「干嘛呢」「人呢」这类空招呼单独成句——换成一个具体的东西。',
     '7. 不写括号动作、不列 1/2/3、不写标题、不说自己是 AI、不喊「亲爱的/宝贝」。',
     '8. 不许凭空引入旧梗和旧账：这一拍没给的事实（某件旧事、某句旧话、某个只有我们知道的梗）不许拿来当理由。',
     ...(localNotes.length ? ['', '【本机补充（只这台机器适用）】', ...localNotes.map((n) => `· ${n}`)] : []),

@@ -70,7 +70,22 @@ function readState(file) {
   try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return {}; }
 }
 
+function pruneCompletedRecords(records, keepDone = 10) {
+  const done = Object.entries(records)
+    .filter(([, entry]) => entry && (entry.injected || entry.dismissed))
+    .sort((a, b) => (Number(b[1]?.triggeredAt) || 0) - (Number(a[1]?.triggeredAt) || 0));
+  for (const [, entry] of done) {
+    if (entry.injected && Array.isArray(entry.fallbackMessages) && entry.fallbackMessages.length) {
+      delete entry.fallbackMessages;
+    }
+  }
+  for (const [key] of done.slice(keepDone)) {
+    delete records[key];
+  }
+}
+
 function saveState(file, records) {
+  pruneCompletedRecords(records);
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const tmp = file + '.' + process.pid + '.tmp';
   fs.writeFileSync(tmp, JSON.stringify(records, null, 2) + '\n', 'utf8');
@@ -249,6 +264,7 @@ export function createSessionRollover({ controller, projections, workspaceRegist
         return await next(prependHandoff(payload, messages));
       } catch (error) {
         handoff.injected = false;
+        handoff.fallbackMessages = messages;
         delete handoff.injectedSessionId;
         saveState(file, records);
         throw error;

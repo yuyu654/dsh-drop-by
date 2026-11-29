@@ -13,7 +13,7 @@
 
 import { randomUUID } from 'node:crypto';
 import { sharedSessionId, extractSessionModelFromEvents } from '../channels/internal.js';
-import { readChatData } from '../channels/douyin-im.js';
+import { readChatData, writeChatData } from '../channels/douyin-im.js';
 
 /** 取一个可选服务，取不到返回 null，绝不抛。 */
 function serviceOf(ctx, name) {
@@ -48,6 +48,32 @@ let cachedModels = [];
 let hostLlmTrace = null;
 const reasoningEffortCache = new Map();
 const unsupportedEffortModels = new Set();
+let unsupportedEffortLoaded = false;
+
+function ensureUnsupportedEffortLoaded() {
+  if (unsupportedEffortLoaded) return;
+  unsupportedEffortLoaded = true;
+  try {
+    const saved = readChatData('llm-compat');
+    if (Array.isArray(saved?.unsupportedEffort)) {
+      for (const k of saved.unsupportedEffort) {
+        if (typeof k === 'string' && k.trim()) unsupportedEffortModels.add(k.trim());
+      }
+    }
+  } catch { /* ignore */ }
+}
+
+function markUnsupportedEffort(key) {
+  if (!key || key === ':') return;
+  ensureUnsupportedEffortLoaded();
+  if (unsupportedEffortModels.has(key)) return;
+  unsupportedEffortModels.add(key);
+  try {
+    const cur = readChatData('llm-compat');
+    const list = [...unsupportedEffortModels].slice(-50);
+    writeChatData('llm-compat', { ...(cur && typeof cur === 'object' ? cur : {}), unsupportedEffort: list });
+  } catch { /* ignore */ }
+}
 
 const EFFORT_FALLBACKS = {
   off: ['off', 'low'],
@@ -70,6 +96,7 @@ export function setHostLlmTrace(fn) {
 export function clearReasoningEffortCache() {
   reasoningEffortCache.clear();
   unsupportedEffortModels.clear();
+  unsupportedEffortLoaded = true;
 }
 
 function modelKey(target) {
@@ -77,6 +104,7 @@ function modelKey(target) {
 }
 
 async function resolveSupportedEfforts(llm, modelTarget, cfg) {
+  ensureUnsupportedEffortLoaded();
   const key = modelKey(modelTarget);
   if (!key || key === ':' || unsupportedEffortModels.has(key)) return null;
   if (reasoningEffortCache.has(key)) return reasoningEffortCache.get(key);
@@ -101,6 +129,7 @@ async function resolveSupportedEfforts(llm, modelTarget, cfg) {
 }
 
 async function resolveEffectiveReasoningEffort(llm, modelTarget, requested, cfg) {
+  ensureUnsupportedEffortLoaded();
   const req = String(requested || '').trim().toLowerCase();
   if (!req || !Object.hasOwn(EFFORT_FALLBACKS, req)) return undefined;
   const key = modelKey(modelTarget);
@@ -203,7 +232,7 @@ function collectSyncModelsFromLlm(ctx) {
 }
 
 export async function refreshHostModelCatalog(ctx = activeHostCtx) {
-  clearReasoningEffortCache();
+  reasoningEffortCache.clear();
   const llm = serviceOf(ctx, 'llm');
   if (!llm || typeof llm.listProviders !== 'function') return getHostModelCatalog(ctx);
   const out = [];
@@ -439,7 +468,7 @@ export function makeHostLlm(ctx, { cfg, log = () => {}, forExploration = false }
     let r = await attemptOnce(attemptOpts);
     if (!opts.signal?.aborted && !r.ok && r.reason === 'HOST_LLM_ERROR' && r.usedReasoningEffort) {
       const key = modelKey(attemptOpts.modelTarget || target);
-      unsupportedEffortModels.add(key);
+      markUnsupportedEffort(key);
       log(`模型 ${key} 拒收 reasoningEffort=${r.usedReasoningEffort}，已剥离该参数降级重试`);
       attemptOpts = { ...attemptOpts, reasoningEffort: undefined };
       r = await attemptOnce(attemptOpts);

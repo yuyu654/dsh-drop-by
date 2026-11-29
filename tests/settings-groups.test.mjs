@@ -76,13 +76,13 @@ test('首屏日常组保持精简清爽（可折叠默认展开，其余组默�
   assert.deepEqual(
     explorationItemsForUi(offExp).map((i) => i.path),
     ['exploration.auto', 'exploration.mode', 'exploration.model', 'exploration.bias', 'exploration.browseMode', 'exploration.nextTopic',
-    'exploration.workSources', 'exploration.interest', 'exploration.offerShare']
+    'exploration.workSources', 'exploration.interest', 'exploration.offerShare', 'exploration.web', 'exploration.video']
   );
   const autoExp = cfg();
   autoExp.exploration = { ...autoExp.exploration, auto: true, browseMode: 'vision_light' };
   assert.deepEqual(
     explorationItemsForUi(autoExp).map((i) => i.path),
-    ['exploration.auto', 'exploration.mode', 'exploration.model', 'exploration.bias', 'exploration.browseMode', 'exploration.intervalMinutes', 'exploration.offPeakOnly', 'exploration.nextTopic', 'exploration.workSources', 'exploration.interest', 'exploration.offerShare']
+    ['exploration.auto', 'exploration.mode', 'exploration.model', 'exploration.bias', 'exploration.browseMode', 'exploration.intervalMinutes', 'exploration.offPeakOnly', 'exploration.nextTopic', 'exploration.workSources', 'exploration.interest', 'exploration.offerShare', 'exploration.web', 'exploration.video']
   );
   const browserExp = cfg();
   browserExp.exploration = { ...browserExp.exploration, auto: false, browseMode: 'browser_agent' };

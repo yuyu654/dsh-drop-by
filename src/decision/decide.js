@@ -64,6 +64,7 @@ export const REASONS = {
   NO_CHITCHAT_COOLDOWN: '连着几条被晾，随口话先停一阵',
   CHITCHAT_NO_MODEL: '随口话只走模型，模型不可用——这一拍不发',
   CHITCHAT_GUARD_REJECTED: '随口话过不了护栏（空招呼/太长），不发',
+  CHITCHAT_REPEAT_SKIP: '随口话和近几条套话重复，这一拍跳过',
   CHITCHAT_NO_OUTPUT: '模型没写出随口话，不发',
   NO_CONTENT: '没有可发的内容',
   TEMPLATE_CANT_WRITE: '模板模式写不出这类回复（需要 content.mode=llm）',

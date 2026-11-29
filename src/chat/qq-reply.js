@@ -48,7 +48,7 @@ export function shouldExpandExplorationContext({ text = '', now = Date.now(), st
   const normMsg = msg.normalize('NFKC').toLowerCase();
   const terms = extractMemoryTerms(msg, 12);
   const haystack = visibleEntries
-    .map((e) => `${e?.topic || e?.section || ''} ${e?.progress || e?.summary || e?.line || ''} ${e?.discovery || ''}`)
+    .map((e) => `${e?.topic || e?.section || ''} ${e?.progress || e?.summary || e?.line || ''} ${e?.discovery || ''} ${e?.details || ''}`)
     .join(' ')
     .normalize('NFKC')
     .toLowerCase();
@@ -70,8 +70,9 @@ export function qqReplyContext({ peer, kind, cfg = loadConfig(), now = Date.now(
   const { avoid } = explorationFeedbackHints(cfg, status, now);
   const recent = (entry) => recentExploration(entry, now, cfg.exploration);
   const visible = entry => recent(entry) && !topicInExplorationFeedback(entry.topic, avoid);
-  const describe = ({ topic, progress, summary, checkpoint, discovery, sources }) => ({
+  const describe = ({ topic, progress, summary, details, checkpoint, discovery, sources }) => ({
     topic, progress: summary || progress,
+    ...(details ? { details: String(details).slice(0, 650) } : {}),
     ...(checkpoint ? { checkpoint } : {}),
     ...(discovery ? { discovery } : {}),
     ...(sources?.length ? {

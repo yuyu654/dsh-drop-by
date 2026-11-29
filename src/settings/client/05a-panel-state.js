@@ -6,6 +6,7 @@
         var [presets, setPresets] = useState(null);
         var [explorationItems, setExplorationItems] = useState([]);
         var [channelItems, setChannelItems] = useState([]);
+        var [agreementItems, setAgreementItems] = useState([]);
         var [hiddenItems, setHiddenItems] = useState([]);
         var [searchTags, setSearchTags] = useState([]);
         var [searchQuery, setSearchQuery] = useState('');
@@ -74,6 +75,7 @@
                 if (r[1].presets) setPresets(r[1].presets);
                 setExplorationItems(r[1].explorationItems || []);
                 setChannelItems(r[1].channelItems || []);
+                setAgreementItems(r[1].agreementItems || []);
                 setHiddenItems(r[1].hiddenItems || []);
                 if (Array.isArray(r[1].searchTags)) setSearchTags(r[1].searchTags);
                 setError('');
@@ -101,6 +103,7 @@
           if (data.presets) setPresets(data.presets);
           if (Array.isArray(data.explorationItems)) setExplorationItems(data.explorationItems);
           if (Array.isArray(data.channelItems)) setChannelItems(data.channelItems);
+          if (Array.isArray(data.agreementItems)) setAgreementItems(data.agreementItems);
           if (Array.isArray(data.hiddenItems)) setHiddenItems(data.hiddenItems);
           if (Array.isArray(data.searchTags)) setSearchTags(data.searchTags);
           setError('');

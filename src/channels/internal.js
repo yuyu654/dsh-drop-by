@@ -67,9 +67,35 @@ export function isProactiveInternalText(text) {
 export function isProactiveInternalEvent(event) {
   if (!event || event.type !== 'user/message') return false;
   const src = event.data?.source || event.data?.message?.source;
-  if (src?.plugin === 'dsh-drop-by' || src?.proactive === true) return true;
+  if (src?.kind === 'dsh-drop-by' || src?.plugin === 'dsh-drop-by' || src?.proactive === true) return true;
   const raw = textFromContent(event.data?.content ?? event.data?.message?.content);
   return isProactiveInternalText(raw);
+}
+
+const HOST_CONTEXT_SOURCE_KINDS = new Set([
+  'time-context',
+  'runtime-context',
+  'tool-registry',
+  'memory-snapshot',
+  'system',
+]);
+
+const HOST_CONTEXT_TEXT_HEADS = [
+  'Time sampled while preparing turn ',
+  'Current runtime context.',
+  'MNEMON RUNTIME MEMORY SNAPSHOT',
+  '[MNEMON] ',
+  '## 人格设定（AGENT.md）',
+  '<hindsight_pages',
+  '<hindsight_page_refresh',
+  '<system-reminder',
+];
+
+export function isHostContextUserEvent(event, rawText = '') {
+  const src = event?.data?.source || event?.data?.message?.source;
+  if (src?.form === 'snapshot' || HOST_CONTEXT_SOURCE_KINDS.has(String(src?.kind || ''))) return true;
+  const s = String(rawText || '').trimStart();
+  return HOST_CONTEXT_TEXT_HEADS.some((head) => s.startsWith(head));
 }
 
 const ENVELOPE_TAGS = [
@@ -126,10 +152,13 @@ export function wrapProactivePrompt(text) {
 
 function eventTimestamp(event, fallback) {
   const candidates = [
+    event?.time,
     event?.timestamp,
     event?.ts,
     event?.at,
+    event?.data?.time,
     event?.data?.timestamp,
+    event?.data?.message?.time,
     event?.data?.message?.timestamp,
   ];
   for (const v of candidates) {
@@ -175,6 +204,7 @@ export function observeInternalEvent(session, event, cfg = loadConfig(), now = D
       }));
     }
     const raw = textFromContent(event.data?.content ?? event.data?.message?.content);
+    if (isHostContextUserEvent(event, raw)) return null;
     const cleaned = stripInternalEnvelope(raw);
     if (!cleaned) return null;
     const ts = eventTimestamp(event, now);
@@ -264,7 +294,9 @@ export function extractDialogueFromEvents(events, sessionId) {
         nextIsProactive = true;
         continue;
       }
-      const cleaned = stripInternalEnvelope(textFromContent(event.data?.content ?? event.data?.message?.content));
+      const raw = textFromContent(event.data?.content ?? event.data?.message?.content);
+      if (isHostContextUserEvent(event, raw)) continue;
+      const cleaned = stripInternalEnvelope(raw);
       if (!cleaned) continue;
       nextIsProactive = false;
       const ts = eventTimestamp(event, fallbackTs);
@@ -305,9 +337,18 @@ async function readSessionEvents({ sessionId, sessions, controller, persistence,
     try {
       handle = await persistence.open(sessionId, 'read');
       if (handle && typeof handle.read === 'function') {
-        const res = await handle.read(0, 500);
-        const events = Array.isArray(res) ? res : Array.isArray(res?.events) ? res.events : [];
-        if (events.length) return { events, title: '' };
+        const all = [];
+        let offset = 0;
+        const pageSize = 500;
+        for (let page = 0; page < 20; page += 1) {
+          const res = await handle.read(offset, pageSize);
+          const batch = Array.isArray(res) ? res : Array.isArray(res?.events) ? res.events : [];
+          if (!batch.length) break;
+          all.push(...batch);
+          if (batch.length < pageSize) break;
+          offset += batch.length;
+        }
+        if (all.length) return { events: all.slice(-500), title: '' };
       }
     } catch { /* ignore */ } finally {
       try { await handle?.close?.(); } catch { /* ignore */ }
@@ -539,17 +580,16 @@ export async function listHostSessions({ sessions, persistence, workspaceRegistr
 }
 
 export async function dispatchToHostSession({ sessionId, wrapped, cfg, controller, sessions, timeoutMs = 15000 }) {
-  const now = Date.now();
   if (typeof controller?.resolveAgent === 'function') {
     try {
       const resolved = await controller.resolveAgent(sessionId);
-      const agent = resolved?.agent;
+      const agent = !resolved?.error ? resolved?.agent : null;
       if (agent && typeof agent.followup === 'function') {
-        agent.followup({
+        await agent.followup({
+          id: randomUUID(),
           role: 'user',
           content: [{ type: 'text', text: wrapped }],
-          timestamp: now,
-          source: { kind: 'plugin', plugin: 'dsh-drop-by', proactive: true },
+          source: { kind: 'dsh-drop-by' },
         });
         if (typeof sessions?.flush === 'function' && agent.session) {
           await sessions.flush(agent.session);

@@ -20,7 +20,7 @@ test.after(() => {
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
-const { exploreRound, explorationProgress, explorationShare, explorationMood, explorationStatus, explorationToneHint, styleApprovedDraft, personaKey } =
+const { exploreRound, explorationProgress, explorationShare, explorationMood, explorationStatus, explorationToneHint, styleApprovedDraft, personaKey, toneOf } =
   await import('../src/explore/explore.js');
 
 const persona = { ok: true, text: '喜欢推理小说，常留意不可靠叙述者。' };
@@ -671,4 +671,106 @@ test('editing persona wording for the same character preserves exploration progr
   });
   assert.equal(migrated.state.personaKey, personaKey(v2));
   assert.equal(migrated.state.roundCount, 2);
+});
+
+test('manga multi-look preserves all 6 screen observations and qqReplyContext injects exploration details', async () => {
+  const { runBrowserExploreLoop } = await import('../src/explore/explore-browser.js');
+  const { qqReplyContext } = await import('../src/chat/qq-reply.js');
+  const uiChrome = '哔哩哔哩漫画导航栏菜单按钮'.repeat(90); // ~1170 chars of repeated chrome
+  let scrollIdx = 0;
+  const fakeTab = {
+    async open(url) {
+      return { url, title: '002 - 哆哆嗦嗦逃离你', text: uiChrome, links: [], scrollPercent: 0, screenshot: Buffer.alloc(60_000, 1), blankCanvas: false };
+    },
+    async scroll() {
+      scrollIdx += 1;
+      return { url: 'https://manga.bilibili.com/mc38749/1950878', title: '002 - 哆哆嗦嗦逃离你', text: uiChrome, links: [], scrollPercent: scrollIdx * 15, screenshot: Buffer.alloc(60_000, 1), blankCanvas: false };
+    },
+    async close() {},
+  };
+  let step = 0;
+  let lookNum = 0;
+  const actions = [
+    { action: 'open', url: 'https://manga.bilibili.com/mc38749/1950878' },
+    { action: 'look' }, { action: 'scroll' },
+    { action: 'look' }, { action: 'scroll' },
+    { action: 'look' }, { action: 'scroll' },
+    { action: 'look' }, { action: 'scroll' },
+    { action: 'look' }, { action: 'scroll' },
+    { action: 'look' },
+    { action: 'done', summary: '连续看了第002话6屏内容。' },
+  ];
+  const res = await runBrowserExploreLoop({
+    pinnedTopic: '哆哆嗦嗦逃离你',
+    maxSteps: 20,
+    openTab: async () => fakeTab,
+    saveImage: async () => '/tmp/shot.jpg',
+    observeImage: async () => {
+      lookNum += 1;
+      return { ok: true, text: `第${lookNum}屏剧情：艾栩说「台词编号${lookNum}」，之逸笑着递咖啡。` + '细节描述'.repeat(40) };
+    },
+    generate: async () => ({ ok: true, text: JSON.stringify(actions[step++] || { action: 'done' }) }),
+  });
+  assert.equal(res.sources.length, 1);
+  assert.equal(res.sources[0].evidence, '网页画面');
+  for (let i = 1; i <= 6; i++) {
+    assert.match(res.sources[0].content, new RegExp(`台词编号${i}`), `第 ${i} 屏看图内容不应被截断`);
+  }
+
+  // exploreRound 自动落盘 details，且 qqReplyContext 注入 details 供私聊回答追问
+  const round = await exploreRound({
+    persona,
+    now: 500,
+    media: { web: true, collect: async () => res.sources },
+    generate: async ({ tag }) => tag === 'explore-plan'
+      ? result({ mode: 'research', kind: 'web', query: '哆哆嗦嗦逃离你' })
+      : result({
+          action: 'start',
+          topic: '哆哆嗦嗦逃离你',
+          progress: '连贯看了第002话前6屏',
+          details: '第002话里艾栩提前两小时到工位躲人，之逸笑着递来热咖啡并把她的拒绝驳回了。',
+          checkpoint: '第002话 约75%',
+          next: '继续看第002话结尾',
+          progressSourceIndex: 0,
+        }),
+  });
+  assert.equal(round.ok, true);
+  assert.match(round.state.thread.details, /之逸笑着递来热咖啡/);
+  assert.equal(round.state.thread.checkpoint, '第002话 约75%');
+
+  const replyCtx = qqReplyContext({
+    peer: '728361417',
+    kind: 'private',
+    cfg: { enabled: true, channels: { primary: 'qq', qq: { enabled: true, read: true, peerId: '728361417' } } },
+    now: 600,
+    state: round.state,
+    persona,
+    text: '第002话里之逸干啥了？',
+  });
+  assert.match(replyCtx, /之逸笑着递来热咖啡/);
+
+  // 超过 30 分钟热窗口后，仅提 details 里出现的角色名也应触发探索上下文展开
+  const coldReplyCtx = qqReplyContext({
+    peer: '728361417',
+    kind: 'private',
+    cfg: { enabled: true, channels: { primary: 'qq', qq: { enabled: true, read: true, peerId: '728361417' } } },
+    now: 500 + 2 * 3600_000,
+    state: round.state,
+    persona,
+    text: '之逸怎么这么会撩啊',
+  });
+  assert.match(coldReplyCtx, /之逸笑着递来热咖啡/);
+});
+
+test('toneOf 不被引号内标点截断，explorationToneHint 支持 internal 通道', () => {
+  const mood = toneOf('总算不是只有页码了；这种社恐憋半天喊出「我不想去」还被「嗯？」堵回来的场面，看着有点好笑又有点替她紧张。');
+  assert.ok(mood.length >= 2);
+  assert.doesNotMatch(mood, /[「」『』“”]/);
+  assert.match(mood, /好笑|紧张/);
+
+  const hint = explorationToneHint({
+    explorationMood: { text: '看着有点好笑' },
+    her: { lastChannel: 'internal', lastAgoSec: 60, lastText: '我刚忙完手头的事' },
+  });
+  assert.match(hint, /我刚忙完手头的事/);
 });

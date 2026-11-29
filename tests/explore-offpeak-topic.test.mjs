@@ -16,6 +16,7 @@ test('nextTopic pins one round and auto-clears; explicit body.topic overrides; o
   fs.writeFileSync(process.env.PG_CONFIG_PATH, JSON.stringify({
     quietHours: [],
     dryRun: true,
+    perception: { anticheat: { skipFullscreen: false } },
     exploration: { web: false, leisureEvery: 1, offPeakOnly: true, nextTopic: '韦伯望远镜最新观测' },
     persona: { localFile: personaFile, dshHome: dir },
   }));
@@ -72,6 +73,7 @@ test('nextTopic pins one round and auto-clears; explicit body.topic overrides; o
   fs.writeFileSync(process.env.PG_CONFIG_PATH, JSON.stringify({
     quietHours: [],
     dryRun: true,
+    perception: { anticheat: { skipFullscreen: false } },
     exploration: { auto: true, web: false, intervalMinutes: 30, leisureEvery: 1, offPeakOnly: true },
     persona: { localFile: personaFile, dshHome: dir },
   }));

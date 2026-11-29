@@ -40,6 +40,7 @@ export function chitchatToday(st, now, tz) {
     count: 0,
     bareCount: 0,
     recentSeeds: Array.isArray(cur?.recentSeeds) ? cur.recentSeeds.slice(-3) : [],
+    recentTexts: Array.isArray(cur?.recentTexts) ? cur.recentTexts.slice(-5) : [],
     ...(cur?.days && typeof cur.days === 'object' ? { days: cur.days } : {}),
     ...(Number(cur?.ignored) > 0 ? { ignored: cur.ignored } : {}),
     ...(Number(cur?.cooldownUntil) > now ? { cooldownUntil: cur.cooldownUntil } : {}),
@@ -159,7 +160,7 @@ export function chitchatTopic(cfg, extra = {}) {
   };
 }
 
-const BARE = /^(在吗|在么|在不在|睡了吗|睡着了没|人呢)[？?。！!~～\s]*$/;
+export const BARE_GREETING_RE = /^(在吗|在么|在不在|人呢|干嘛呢|在干嘛|忙不忙|忙啥呢|忙吗|在忙吗|睡了吗|睡着了没)[？?。！!~～\s]*$/;
 
 /** 轻招呼每天最多放行几次（默认 1，可设 0–10）。 */
 export function bareLimit(cfg) {
@@ -187,12 +188,19 @@ export function noteChitchatSent(st, now, tz, text = '', seedId = '', opts = {})
   const sc = chitchatToday(st, now, tz);
   const prevBare = Number(sc.bareCount) || (sc.bareDay === day ? 1 : 0);
   st.chitchat = { ...sc, day, count: (Number(sc.count) || 0) + 1, ...(prevBare > 0 ? { bareCount: prevBare } : {}) };
-  if (BARE.test(String(text || '').trim())) {
+  if (BARE_GREETING_RE.test(String(text || '').trim())) {
     st.chitchat.bareDay = day;
     st.chitchat.bareCount = prevBare + 1;
   }
   const id = String(seedId || '').trim();
   if (id) st.chitchat.recentSeeds = [...(Array.isArray(sc.recentSeeds) ? sc.recentSeeds : []), id].slice(-3);
+  const cleanText = String(text || '').trim().slice(0, 120);
+  if (cleanText) {
+    st.chitchat.recentTexts = [
+      ...(Array.isArray(sc.recentTexts) ? sc.recentTexts : []),
+      { text: cleanText, at: Number(now) || Date.now() },
+    ].slice(-5);
+  }
   // 测试期（feedback.testMode）的发送不进密度样本：她没回不算没接住，也就不能算「接不住」。
   if (opts.test === true || opts.expect === false) return st.chitchat;
   const days = { ...(sc.days && typeof sc.days === 'object' ? sc.days : {}) };
@@ -200,4 +208,155 @@ export function noteChitchatSent(st, now, tz, text = '', seedId = '', opts = {})
   days[day] = { sent: (Number(row.sent) || 0) + 1, replied: Number(row.replied) || 0 };
   st.chitchat.days = days;
   return st.chitchat;
+}
+
+/** 最近发出的随口话原文（默认取近 12 小时内至多 3 条，兼容旧版纯字符串记录）。 */
+export function recentChitchatTexts(st, limit = 3, { now = null, maxAgeHours = 12 } = {}) {
+  const arr = Array.isArray(st?.chitchat?.recentTexts) ? st.chitchat.recentTexts : [];
+  const n = Math.max(1, Math.min(10, Number(limit) || 3));
+  const nowMs = Number(now);
+  const maxAgeMs = Math.max(0, Number(maxAgeHours) || 0) * 3_600_000;
+  const out = [];
+  for (const item of arr) {
+    if (typeof item === 'string') {
+      const s = item.trim();
+      if (s) out.push(s);
+      continue;
+    }
+    if (!item || typeof item !== 'object') continue;
+    const s = String(item.text || '').trim();
+    if (!s) continue;
+    const at = Number(item.at);
+    if (Number.isFinite(nowMs) && nowMs > 0 && maxAgeMs > 0 && Number.isFinite(at) && at > 0 && nowMs - at > maxAgeMs) {
+      continue;
+    }
+    out.push(s);
+  }
+  return out.slice(-n);
+}
+
+function parseReviewJson(raw) {
+  const txt = String(raw ?? '').trim();
+  if (!txt) return null;
+  const m = /\{[\s\S]*\}/.exec(txt);
+  if (!m) return null;
+  try {
+    const j = JSON.parse(m[0]);
+    if (!j || typeof j !== 'object' || Array.isArray(j)) return null;
+    const verdict = String(j.verdict || '').trim().toLowerCase();
+    if (!['pass', 'rewrite', 'skip'].includes(verdict)) return null;
+    const reason = String(j.reason || '').trim().slice(0, 120);
+    let text = String(j.text || '').trim();
+    const quoted = /^[「“"']([\s\S]*)[」”"']$/.exec(text);
+    if (quoted) text = quoted[1].trim();
+    return { verdict, reason, text };
+  } catch {
+    return null;
+  }
+}
+
+function stripSoftSuffixes(text) {
+  return String(text || '')
+    .replace(/[嘛呗呢呀啦啊哦哈~～]+(?=[，,。！!？?…\s]|$)/gu, '')
+    .replace(/[，,。！!？?…~～、\s]+/gu, '');
+}
+
+function isSuffixOnlyRewrite(original, revised) {
+  const a = stripSoftSuffixes(original);
+  const b = stripSoftSuffixes(revised);
+  return Boolean(a && b && a === b);
+}
+
+/**
+ * 发前轻量复核：对照近 3 次随口话，检查是否连续撞套话（如反复说自己闲得慌/瘫着/懒着）
+ * 或连续堆砌同样的软句尾（嘛~、呗~、~）。
+ * - 没撞车 → pass 原样发；
+ * - 仅句尾撞软后缀 → rewrite 只收干脆句尾，禁止改动正文或删主语；
+ * - 撞套话且还有轻招呼额度 → 可收成一句现成轻招呼（干嘛呢/忙啥呢/在吗等）；
+ * - 撞套话且无轻招呼额度 / 试图自由重写正文 → skip 跳过这一拍；
+ * - 模型超时/异常 → 宽容放行（不因辅助检查阻断正常发送）。
+ */
+export async function reviewChitchatDraft({
+  draft,
+  recentTexts = [],
+  persona = null,
+  cfg = {},
+  generate = null,
+  validate = null,
+  maxChars = 40,
+  allowBare = false,
+  bareLeft = 0,
+} = {}) {
+  if (!draft?.ok || !String(draft.text || '').trim()) {
+    return { ok: false, action: 'skip', draft, reason: 'EMPTY_DRAFT' };
+  }
+  const c = chitchatCfg(cfg);
+  if (c.review === false) return { ok: true, action: 'pass', draft, reason: 'disabled' };
+  if (typeof generate !== 'function') return { ok: true, action: 'pass', draft, reason: 'no_generate' };
+  const recent = (Array.isArray(recentTexts) ? recentTexts : [])
+    .map((x) => String(x || '').trim())
+    .filter(Boolean)
+    .slice(-3);
+  if (!recent.length) return { ok: true, action: 'pass', draft, reason: 'no_history' };
+
+  const limit = Math.max(10, Math.min(80, Number(maxChars || c.maxChars) || 40));
+  const personaHint = String(typeof persona === 'string' ? persona : persona?.text || '').trim().slice(0, 400);
+  const bareCount = Number.isFinite(Number(bareLeft)) && Number(bareLeft) > 0 ? Number(bareLeft) : 1;
+  const bareRule = allowBare === true
+    ? `3. 联动轻招呼额度（今天还剩 ${bareCount} 次）：如果本次草稿撞了「闲得慌/闲下来了/瘫着/懒着/躺着不动/没事干」这类套话，且近 3 条里没刚发过同类短敲，可以直接用 rewrite 收成一句干脆的轻招呼（如「干嘛呢」「在干嘛」「忙啥呢」「忙不忙」「在吗」「人呢」）。`
+    : '';
+  const prompt = [
+    '你是随口话发前轻量质检员。只做一件事：拿「本次草稿」对比「最近发过的随口话」，看有没有连续撞车。',
+    '只输出一行 JSON，不要代码块，不要多余解释：',
+    `{"verdict":"pass|rewrite|skip","reason":"15字内原因","text":"仅当 verdict=rewrite 时填改后的一句话，不超过 ${limit} 字"}`,
+    '',
+    '【检查标准】',
+    '1. 套话/角度重复：不是禁止说「闲着/瘫着/懒着/问忙不忙」，而是如果最近 3 条里刚用过类似起手或套路（例如连续说自己闲下来了、闲得慌、瘫着、懒着、躺着不想动、抽空陪我聊两句），就别连着撞车——有轻招呼额度可收成轻招呼，否则直接 skip。严禁自由改写正文、删掉原句主语，或把「瘫着」同义换成「懒着」糊弄过关。',
+    '2. 软句尾/波浪号堆砌：如果没撞套话、只是最近 2~3 条已经频繁带「嘛~」「呗~」「呢」「呀」或波浪号「~」，而本次草稿又挂了类似后缀，用 rewrite **只把句尾语气词和波浪号收干脆**（改为正常句号或问号），正文字句必须保持原样不动。',
+    ...(bareRule ? [bareRule] : []),
+    `${bareRule ? '4' : '3'}. 不许凭空编造未发生的新事件、物品或约定；没撞车就直接 pass。`,
+    ...(personaHint ? ['', '【角色口吻参考】', personaHint] : []),
+    '',
+    '【最近发过的随口话（由远到近）】',
+    ...recent.map((line, i) => `${i + 1}. ${line}`),
+    '',
+    `【本次准备发的草稿】\n${draft.text}`,
+  ].join('\n');
+
+  try {
+    const timeoutMs = Math.max(3000, Number(c.reviewTimeoutMs) || 12_000);
+    const r = await generate({ prompt, cfg, timeoutMs, reasoningEffort: 'off', tag: 'chitchat-review' });
+    if (!r?.ok) return { ok: true, action: 'pass', draft, reason: r?.reason || 'review_failed' };
+    const parsed = parseReviewJson(r.text);
+    if (!parsed) return { ok: true, action: 'pass', draft, reason: 'review_unparsed' };
+    if (parsed.verdict === 'pass') {
+      return { ok: true, action: 'pass', draft, reason: parsed.reason };
+    }
+    if (parsed.verdict === 'skip') {
+      return { ok: false, action: 'skip', draft, reason: parsed.reason || '与近期随口话重复' };
+    }
+    if (!parsed.text || parsed.text === draft.text) {
+      return { ok: true, action: 'pass', draft, reason: parsed.reason || 'unchanged' };
+    }
+    const isAllowedBare = allowBare === true && BARE_GREETING_RE.test(parsed.text);
+    const isSuffixTrim = isSuffixOnlyRewrite(draft.text, parsed.text);
+    if (!isAllowedBare && !isSuffixTrim) {
+      return {
+        ok: false,
+        action: 'skip',
+        draft,
+        reason: parsed.reason ? `${parsed.reason}（禁止自由重写正文，已跳过）` : '禁止自由重写正文，已跳过',
+      };
+    }
+    if (typeof validate === 'function') {
+      const revised = validate(parsed.text);
+      if (!revised?.ok) {
+        return { ok: false, action: 'skip', draft, reason: parsed.reason ? `${parsed.reason}（改写未过护栏）` : '改写未过护栏' };
+      }
+      return { ok: true, action: 'rewrite', draft: { ...draft, ...revised }, reason: parsed.reason };
+    }
+    return { ok: true, action: 'rewrite', draft: { ...draft, text: parsed.text }, reason: parsed.reason };
+  } catch {
+    return { ok: true, action: 'pass', draft, reason: 'review_error' };
+  }
 }

@@ -108,7 +108,7 @@
         var searchActive = Boolean(searchTokens.length || searchTag);
         var allVisibleItems = [];
         var seenSearchPaths = {};
-        [channelItems, explorationItems].forEach(function (arr) {
+        [channelItems, explorationItems, agreementItems].forEach(function (arr) {
           (arr || []).forEach(function (item) {
             if (item && item.path && !seenSearchPaths[item.path]) {
               seenSearchPaths[item.path] = true;
@@ -171,7 +171,7 @@
             items: diagnostic && diagnostic.items, error: diagnosticError, check: connectivity, preview: preview,
             pending: guidePending, running: state.running, saving: busy,
             onCheck: function () { testGuide('check'); }, onPreview: function () { testGuide('preview'); } }) : null,
-          state ? h(AgreementsCard, { data: state.agreements, busy: smallActionPending, onDismiss: function (id) {
+          state ? h(AgreementsCard, { data: state.agreements, settingItems: agreementItems, busy: smallActionPending, saving: busy, onSave: onSave, onDismiss: function (id) {
             applySmallAction('/agreements/dismiss', { id: id });
           } }) : null,
           state ? h(RecentReports, { data: diagnostic, error: diagnosticError, onReceiptChange: changeReceipt }) : null,

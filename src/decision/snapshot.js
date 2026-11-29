@@ -12,6 +12,7 @@ import { signalFacts } from '../perception/signals.js';
 import { activeTopicPreferences, slotStats, recentPairs } from './feedback.js';
 import { dayKey, hhmm, minutesOfDayOf, minToHm } from '../settings/time.js';
 import { SLOTS, classifySleep, fishStale } from './topics.js';
+import { recentChitchatTexts } from './chitchat.js';
 
 const DAY = 86_400_000;
 const WEEK = ['', '周一', '周二', '周三', '周四', '周五', '周六', '周日'];
@@ -333,13 +334,22 @@ export function buildSnapshot({ ctx = {}, topic = null, cfg = {}, st = {}, now =
       : (topic.evidence?.conversation ? `这一拍可用的对话衔接：${topic.evidence.conversation}` : '');
     const bareLeft = Number(topic.evidence?.bareLeft);
     const bareCount = Number.isFinite(bareLeft) && bareLeft > 0 ? bareLeft : 1;
+    const noMemorySeed = topic.evidence?.seedKind !== 'memory';
     const bareHint = topic.evidence?.allowBare === true
-      ? `今天还留着 ${bareCount} 次无事轻招呼的额度：如果确实没什么具体话好聊、又隔了一阵想自然轻敲一下她看看人在不在，也可以直接写 "say": true，draft 只写一句「在吗」「在干嘛」或「人呢」；如果刚聊过或觉得此刻打扰，照常写 "say": false。`
+      ? (noMemorySeed
+          ? `今天还留着 ${bareCount} 次轻招呼额度。这一拍没有具体的新记忆素材，与其硬找借口说「我闲得慌/瘫着」，不如把轻招呼（如「在吗」「干嘛呢」「在干嘛」「忙不忙」「忙啥呢」「人呢」）当成和聊小事平起平坐的正常选项，直接写 "say": true、draft 就发这句短敲；刚聊过或觉得此刻打扰，照常写 "say": false。`
+          : `今天还留着 ${bareCount} 次轻招呼额度：直接发一句轻招呼（如「在吗」「干嘛呢」「在干嘛」「忙不忙」「忙啥呢」「人呢」）和聊具体小事平起平坐，不必硬找借口；刚聊过或觉得此刻打扰，照常写 "say": false。`)
+      : '';
+    const recentChit = recentChitchatTexts(st, 3, { now });
+    const recentChitHint = recentChit.length
+      ? '最近发过的随口话（避开相同的起手、套话和句尾习惯）：\n' +
+        recentChit.map((line, i) => `${i + 1}. ${line}`).join('\n')
       : '';
     blocks.push([
       '规则建议（可参考也可不用）：这一拍没有任何数据由头。这是一次「随口说话」的候选——' +
         '没有新闻、没有她刚说的话、没有一条数据。要不要说、说什么，你自己判。' +
         (seedLine ? `\n${seedLine}` : '') +
+        (recentChitHint ? `\n${recentChitHint}` : '') +
         (bareHint ? `\n${bareHint}` : ''),
     ]);
   } else if (showTopic && topic) {

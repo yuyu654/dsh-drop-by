@@ -93,7 +93,8 @@ function packSentences(text) {
 
 /**
  * 切一条回复。返回 1–maxParts 条（空输入返回 []）。
- * 空行分段优先；段本身超过 60 字再按句子拆；多出来的并进最后一条。
+ * 空行分段优先；段内有多句时按句末标点拆成多条（单句、代码块、列表与链接/引号内不硬拆）；
+ * 超过 maxParts 时多出来的并进最后一条。
  */
 export function splitOutgoing(text, { maxParts = 4 } = {}) {
   const raw = String(text ?? '').replace(/\r\n?/g, '\n').trim();
@@ -102,11 +103,22 @@ export function splitOutgoing(text, { maxParts = 4 } = {}) {
 
   const parts = [];
   for (const para of splitBlankLines(raw)) {
-    if (para.length <= SOFT_MAX_CHARS || protectedSpans(para).some(([start, end]) => end - start >= para.length - 1)) {
+    const hasBlock = /```/.test(para) || LIST_LINE_RE.test(para);
+    LIST_LINE_RE.lastIndex = 0;
+    if (hasBlock || protectedSpans(para).some(([start, end]) => end - start >= para.length - 1)) {
       parts.push(para);
       continue;
     }
-    for (const pack of packSentences(para)) parts.push(pack);
+    const sentences = splitSentences(para);
+    if (sentences.length <= 1) {
+      parts.push(para);
+      continue;
+    }
+    if (para.length > SOFT_MAX_CHARS) {
+      for (const pack of packSentences(para)) parts.push(pack);
+    } else {
+      for (const s of sentences) parts.push(s);
+    }
   }
 
   // 超过 maxParts：前面的单独发，后面全部并进最后一条（别拆到只剩省略号）。

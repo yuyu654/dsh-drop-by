@@ -119,7 +119,7 @@ test('P1-3: 同时存在「喝水」和「喝水打卡」时，指明「取消�
 
 test('P2-4: 连发合并（提醒 + 谢谢）时仍保留「约定小本本已接管」提示', async () => {
   const cfg = makeCfg();
-  const t0 = Date.UTC(2026, 10, 26, 6, 30, 0);
+  const t0 = Date.now();
   await observeAgreement({
     cfg, peer: '728361417', channel: 'qq', at: t0, now: t0,
     text: '十分钟后提醒我喝水',
