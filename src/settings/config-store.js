@@ -47,18 +47,33 @@ function merge(base, over) {
   return out;
 }
 
+function validateSections(value, defaults = DEFAULTS, section = '') {
+  if (!isObj(value)) {
+    throw new Error(`${path.basename(CONFIG_PATH)} 的${section || '根节点'}必须是 JSON 对象。`);
+  }
+  for (const [key, child] of Object.entries(defaults)) {
+    if (isObj(child) && Object.hasOwn(value, key)) {
+      validateSections(value[key], child, section ? section + '.' + key : key);
+    }
+  }
+}
+
+function readConfigFile() {
+  const raw = readJsonObject(CONFIG_PATH);
+  validateSections(raw);
+  return raw;
+}
+
 export function loadConfig() {
-  let raw;
   try {
-    raw = readJsonObject(CONFIG_PATH);
+    return loadSettingsConfig();
   } catch {
     return { ...normalizeConfig({}), enabled: false };
   }
-  return normalizeConfig(raw);
 }
 
 export function loadSettingsConfig() {
-  return normalizeConfig(readJsonObject(CONFIG_PATH));
+  return normalizeConfig(readConfigFile());
 }
 
 function normalizeConfig(raw) {
@@ -108,7 +123,8 @@ function normalizeConfig(raw) {
 }
 
 export function saveConfig(cfg) {
-  readJsonObject(CONFIG_PATH);
+  readConfigFile();
+  validateSections(cfg);
   fs.mkdirSync(path.dirname(CONFIG_PATH), { recursive: true });
   writeJsonAtomic(CONFIG_PATH, cfg);
 }
