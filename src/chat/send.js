@@ -40,7 +40,7 @@ export function bridgeInfo() {
  * dryRun=true 时只回 payload，不联网——默认就应该走这条路。
  */
 export async function sendQQPrivate({ to, text, dryRun = true, timeoutMs = 8000 }) {
-  if (loadConfig().channels?.primary === 'douyin' || chatChanging()) return { ok: false, error: 'QQ 主通道未启用' };
+  if (loadConfig().channels?.primary === 'douyin' || chatChanging()) return { ok: false, attempted: false, error: 'QQ 主通道未启用' };
   const info = bridgeInfo();
   const payload = { user_id: Number(to), message: String(text) };
 
@@ -48,10 +48,10 @@ export async function sendQQPrivate({ to, text, dryRun = true, timeoutMs = 8000 
     return { ok: true, dryRun: true, payload, api: info.api, note: 'dryRun：没有真的发出去' };
   }
   if (!info.ok) {
-    return { ok: false, dryRun: false, error: 'qq-bridge 连接配置缺失（connection.json）' };
+    return { ok: false, attempted: false, dryRun: false, error: 'qq-bridge 连接配置缺失（connection.json）' };
   }
   if (!to) {
-    return { ok: false, dryRun: false, error: '没有收件人 peerId' };
+    return { ok: false, attempted: false, dryRun: false, error: '没有收件人 peerId' };
   }
 
   const token = JSON.parse(fs.readFileSync(connPath(), 'utf8')).httpToken;
@@ -187,7 +187,7 @@ export async function sendQQRound({
           const rest = parts.slice(i).join(' ');
           if (canDispatch && !canDispatch(sent)) return stopped();
           const r = await sendQQPrivate({ to, text: rest, dryRun: false, timeoutMs });
-          if (!r.ok) throw new Error(r.error || '发送失败');
+          if (!r.ok) return { ...r, attempted: sent > 0 || r.attempted !== false, parts: sent, messageId };
           messageId = messageId ?? r.messageId ?? null;
           sent = parts.length;
           break;
@@ -196,7 +196,7 @@ export async function sendQQRound({
       }
       if (canDispatch && !canDispatch(sent)) return stopped();
       const r = await sendQQPrivate({ to, text: parts[i], dryRun: false, timeoutMs });
-      if (!r.ok) throw new Error(r.error || '发送失败');
+      if (!r.ok) return { ...r, attempted: sent > 0 || r.attempted !== false, parts: sent, messageId };
       messageId = messageId ?? r.messageId ?? null;
       sent += 1;
     }

@@ -364,7 +364,7 @@ export function parseCommandIntent(raw, message, pendingProposal = null, prefere
   return { intent, actionType, ackCue, cmd: { type: actionType, params } };
 }
 
-export async function matchUserCommand(text, { generate, pendingProposal, preferenceMessage = '', explorationMessage = '', explorationContext, extended = false, loginContext = null, timeoutMs = 5000 } = {}) {
+export async function matchUserCommand(text, { generate, pendingProposal, preferenceMessage = '', explorationMessage = '', explorationContext, extended = false, loginContext = null, timeoutMs = 8000 } = {}) {
   const message = String(text || '').trim();
   if (!message) return CHAT_ONLY;
   const fallback = parseExplorationDirectionFallback(explorationMessage, explorationContext);

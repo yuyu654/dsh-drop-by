@@ -51,7 +51,7 @@ const MEMORY_PROJECT_RE = /(?:CCF|SCI|论文|投稿|毕设|毕业设计|开题|�
 export function memoryPool({ cfg, now = Date.now(), seedDays = 30 } = {}) {
   const c = cfg?.rules?.chitchat || {};
   const days = Math.max(1, Math.min(365, Number(seedDays) || 30));
-  const mem = readMemory({ cfg, now });
+  const mem = readMemory({ cfg, now, limit: 30 });
   if (!mem?.ok) return { pool: [], why: mem?.reason || 'MEMORY_EMPTY' };
   const skipPrivate = c.seedSkipPrivate !== false;
   const horizon = now - days * DAY;
@@ -134,15 +134,29 @@ function personaSeedUsedRecently(seed, recentSends = []) {
   return false;
 }
 
+function isSeedCoolingDown(seed, cooldowns, now, cfg) {
+  if (!seed?.id || !cooldowns || typeof cooldowns !== 'object') return false;
+  const usedAt = Number(cooldowns[seed.id]);
+  if (!Number.isFinite(usedAt) || usedAt <= 0 || usedAt > now) return false;
+  const c = cfg?.rules?.chitchat || {};
+  if (seed.kind === 'memory') {
+    const cdDays = Math.max(1, Math.min(30, Number(c.seedCooldownDays ?? 5) || 5));
+    return now - usedAt < cdDays * DAY;
+  }
+  const personaHours = Math.max(1, Math.min(72, Number(c.personaCooldownHours ?? 12) || 12));
+  return now - usedAt < personaHours * 3_600_000;
+}
+
 export function pickSeed({ cfg, persona = null, now = Date.now(), st = {}, tz = 'Asia/Shanghai', seedDays = null, rnd = Math.random } = {}) {
   const c = cfg?.rules?.chitchat || {};
   const days = seedDays ?? Number(c.seedDays ?? 30);
   const { pool: memPool, why } = memoryPool({ cfg, now, seedDays: days });
   const pPool = personaPool({ persona, cfg });
   const ring = Array.isArray(st?.chitchat?.recentSeeds) ? st.chitchat.recentSeeds.slice(-3).map(String) : [];
+  const cooldowns = st?.chitchat?.seedCooldowns && typeof st.chitchat.seedCooldowns === 'object' ? st.chitchat.seedCooldowns : null;
   const recentSends = Array.isArray(st?.content?.recentSends) ? st.content.recentSends : [];
-  const memFresh = memPool.filter((s) => !ring.includes(s.id));
-  const personaFresh = pPool.filter((s) => !ring.includes(s.id) && !personaSeedUsedRecently(s, recentSends));
+  const memFresh = memPool.filter((s) => !ring.includes(s.id) && !isSeedCoolingDown(s, cooldowns, now, cfg));
+  const personaFresh = pPool.filter((s) => !ring.includes(s.id) && !isSeedCoolingDown(s, cooldowns, now, cfg) && !personaSeedUsedRecently(s, recentSends));
 
   let chosenPool = [];
   if (personaFresh.length && memFresh.length) {
@@ -180,12 +194,19 @@ export function conversationLine(ctx, { withinHours = 6 } = {}) {
   return '';
 }
 
-/** 发出去之后把种子记进去重环（环形 3，只有真发了才记）。 */
-export function rememberSeed(st, seedIdStr) {
+/** 发出去之后把种子记进去重环（环形 3，只有真发了才记）并记录单条冷却时间。 */
+export function rememberSeed(st, seedIdStr, now = Date.now()) {
   const id = String(seedIdStr || '').trim();
   if (!id) return st;
   const cur = st.chitchat && typeof st.chitchat === 'object' ? st.chitchat : {};
   const ring = Array.isArray(cur.recentSeeds) ? cur.recentSeeds.slice(-2).map(String) : [];
-  st.chitchat = { ...cur, recentSeeds: [...ring, id].slice(-3) };
+  const prevCd = cur.seedCooldowns && typeof cur.seedCooldowns === 'object' ? cur.seedCooldowns : {};
+  const ts = Number(now) || Date.now();
+  const nextCd = {};
+  for (const [k, v] of Object.entries(prevCd)) {
+    if (Number.isFinite(Number(v)) && ts - Number(v) < 30 * DAY) nextCd[k] = Number(v);
+  }
+  nextCd[id] = ts;
+  st.chitchat = { ...cur, recentSeeds: [...ring, id].slice(-3), seedCooldowns: nextCd };
   return st;
 }

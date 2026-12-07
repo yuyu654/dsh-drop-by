@@ -34,11 +34,78 @@ const mockExtract = (title, anchor, quote, extra = {}) => async () => ({
   text: JSON.stringify({ items: [{ index: 0, title, anchor, quote, ...extra }] }),
 });
 
-test('规格1：确切时刻与复合时长精确计算（15:00 / +90m / +135m）', () => {
+test('完整时长交给关闭思考的模型，同一条私聊在轮询和聊天入口只登记一次', async () => {
+  const at = abs('2026-12-05T12:00:00');
+  const text = '一小时又二十分钟后提醒我取件';
+  const input = { cfg, at, now: at, text, peer: 'compound', channel: 'qq' };
+  let calls = 0;
+  const generate = async ({ prompt, reasoningEffort }) => {
+    calls++;
+    assert.equal(reasoningEffort, 'off');
+    const payload = JSON.parse(prompt.split('\n').at(-1));
+    assert.equal(payload.inputs[0].text, text);
+    assert.equal(payload.inputs[0].receivedAt, '2026-12-05 12:00');
+    assert.equal(payload.timezone, cfg.timezone);
+    assert.equal(payload.inputs[0].anchors, undefined);
+    return mockExtract('取件', '一小时又二十分钟后', text, { kind: 'exact', offsetMin: 80 })();
+  };
+  const [item] = await observeAgreement({ ...input, generate, timingOnly: true });
+  await observeAgreement({ ...input, generate });
+  assert.equal(item?.dueAt, at + 80 * 60_000);
+  assert.equal(item.anchor, '一小时又二十分钟后');
+  assert.equal(calls, 1);
+});
+
+test('口语近期线索可以跟进具体事件，模型排除闲聊，宽泛时间不能冒充近期', async () => {
+  const at = abs('2026-12-05T12:00:00');
+  for (const anchor of ['过会儿', '晚点', '等打印完之后']) {
+    const text = anchor + '去拿快递';
+    const input = { cfg, text, at, now: at, peer: 'soon-' + anchor, channel: 'qq' };
+    const [item] = await observeAgreement({ ...input, generate: mockExtract('拿快递', anchor, text, { kind: 'fuzzy' }) });
+    assert.equal(item?.kind, 'fuzzy', text);
+    assert.equal(item.dueAt, at);
+    assert.equal(followUpAgreementCandidate(cfg, at, input)?.id, item.id);
+    assert.equal(dueAgreement(cfg, at, input), null);
+  }
+  let calls = 0;
+  for (const text of ['过会儿，你刚才说什么？', '今天好热', '普通聊天']) {
+    const input = { cfg, text, at, now: at, peer: text, channel: 'qq' };
+    assert.deepEqual(await observeAgreement({ ...input, generate: async () => {
+      calls++;
+      return { ok: true, text: '{"items":[]}' };
+    } }), []);
+  }
+  assert.equal(calls, 2);
+});
+
+test('模型解释完整的时间原话，拒绝缺乏依据、过期或无效的结构化时间', async () => {
+  const at = abs('2026-12-05T12:00:00');
+  const run = async (anchor, time, returnedAnchor = anchor) => {
+    const text = anchor + '提醒我取件';
+    return observeAgreement({ cfg, text, at, now: at, peer: 'validate-' + JSON.stringify([anchor, time, returnedAnchor]),
+      channel: 'qq', generate: mockExtract('取件', returnedAnchor, text, time) });
+  };
+  const [item] = await run('一刻钟后', { kind: 'exact', offsetMin: 15 });
+  assert.equal(item?.dueAt, at + 15 * 60_000);
+  const [clock] = await run('周一下午一刻过三点', { kind: 'exact', targetDate: '2026-12-07', localTime: '15:15' });
+  assert.equal(clock?.dueAt, abs('2026-12-07T15:15:00'));
+  for (const value of [0, -1, '很多', 1e20]) assert.deepEqual(await run('一刻钟后', { kind: 'exact', offsetMin: value }), []);
+  assert.deepEqual(await run('一小时又二十分钟后', { kind: 'exact', offsetMin: 20 }, '二十分钟后'), []);
+  assert.deepEqual(await run('明天', { kind: 'date', targetDate: '2026-02-30' }), []);
+  assert.deepEqual(await run('明天', { kind: 'date', targetDate: '2026-12-04' }), []);
+  assert.deepEqual(await run('过几天', { kind: 'fuzzy' }), []);
+});
+
+test('规格1：确切时刻与复合时长精确计算（15:00 / +90m / +135m），支持省略日/号的月日', () => {
   const at = abs('2026-11-29T12:00:00');
   assert.equal(agreementAnchor('下午三点提醒我交表', at, cfg)[0]?.dueAt, abs('2026-11-29T15:00:00'));
   assert.equal(agreementAnchor('一个半小时后提醒我取件', at, cfg)[0]?.dueAt, at + 90 * 60_000);
   assert.equal(agreementAnchor('两小时十五分钟后提醒我交材料', at, cfg)[0]?.dueAt, at + 135 * 60_000);
+  const exam = agreementAnchor('要复习啦，12月3要考试', at, cfg);
+  assert.equal(exam.length, 1);
+  assert.equal(exam[0].anchor, '12月3');
+  assert.equal(exam[0].kind, 'date');
+  assert.equal(exam[0].targetDate, '2026-12-03');
 });
 
 test('规格2：宽泛时间跨度直接跳过；同句补具体日期则按明确日期处理', () => {
@@ -150,4 +217,31 @@ test('规格5：管理已有提醒——否定保护、多条同名指代不明�
   });
   assert.match(failRes, /未能完成|没办成/);
   assert.equal(listAgreements(cfg, now + 2000).length, 2);
+});
+
+test('规格6：连续远期明确提醒均走即时抽取不排慢队列，且覆盖准时叫我/定个闹钟等口语', async () => {
+  writeChatData('agreements', { items: [] });
+  const slowCfg = { timezone: 'Asia/Shanghai', agreements: { enabled: true, slowIntervalMin: 15 } };
+  const now = abs('2026-12-06T10:00:00');
+  const src = { peer: 'spec-immediate-rem', channel: 'qq' };
+  let calls = 0;
+  const [r1] = await observeAgreement({
+    cfg: slowCfg, ...src, at: now, now,
+    text: '明天下午三点提醒我交材料',
+    generate: async () => { calls++; return mockExtract('交材料', '明天下午三点', '明天下午三点提醒我交材料', { kind: 'exact', targetDate: '2026-12-07', localTime: '15:00' })(); },
+  });
+  const [r2] = await observeAgreement({
+    cfg: slowCfg, ...src, at: now + 5000, now: now + 5000,
+    text: '后天早上八点准时叫我起床',
+    generate: async () => { calls++; return mockExtract('起床', '后天早上八点', '后天早上八点准时叫我起床', { kind: 'exact', targetDate: '2026-12-08', localTime: '08:00' })(); },
+  });
+  const [r3] = await observeAgreement({
+    cfg: slowCfg, ...src, at: now + 10000, now: now + 10000,
+    text: '帮我定个大后天早上九点的闹钟去复查',
+    generate: async () => { calls++; return mockExtract('去复查', '大后天早上九点', '帮我定个大后天早上九点的闹钟去复查', { kind: 'exact', targetDate: '2026-12-09', localTime: '09:00' })(); },
+  });
+  assert.equal(calls, 3);
+  assert.equal(r1?.explicit, true);
+  assert.equal(r2?.explicit, true);
+  assert.equal(r3?.explicit, true);
 });

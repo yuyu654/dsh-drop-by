@@ -13,7 +13,7 @@
 
 import { randomUUID } from 'node:crypto';
 import { sharedSessionId, extractSessionModelFromEvents } from '../channels/internal.js';
-import { readChatData, writeChatData } from '../channels/douyin-im.js';
+import { readChatData, writeChatData } from '../channels/chat-store.js';
 
 /** 取一个可选服务，取不到返回 null，绝不抛。 */
 function serviceOf(ctx, name) {

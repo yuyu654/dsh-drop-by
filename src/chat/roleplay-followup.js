@@ -1,5 +1,6 @@
+import { isDeepStrictEqual } from 'node:util';
 import { loadConfig, ROLEPLAY_FOLLOWUP_DEFAULTS } from '../settings/config.js';
-import { readChatData, writeChatData } from '../channels/douyin-im.js';
+import { readChatData, writeChatData } from '../channels/chat-store.js';
 import { activeChatChannel, canReadChat, chatDialogue, chatPeer, externalInFlight, sendChatRound } from '../channels/external.js';
 import { chatChanging } from '../channels/chat-switch.js';
 import { isHandledActionMessage } from './action-proposal.js';
@@ -12,6 +13,10 @@ const SCENE_PROMISE = /(?:^|[。！？!?；;\n])\s*(?:[（(]剧情[）)]\s*)?我
 const REAL_WORK = /查(?:资料|文献|文档|网页|链接|信息|一下)|找(?:资料|文献|原文|链接|官网|来源|文件)|搜(?:一下|索|资料|网页)|打开(?:网页|链接|浏览器)|跑(?:脚本|测试)|下载|上传|登录|验证码|调用工具/u;
 const WAITING = /^(?:好[，, ]*)?(?:我)?(?:等你(?:回来)?|回来(?:了)?告诉我|继续(?:这段)?剧情)[。！! ]*$/u;
 const ALREADY_RETURNED = /我回来(?:了|啦)?|我回来了|已经回来/u;
+
+export function isRealWorkText(text) {
+  return REAL_WORK.test(String(text || ''));
+}
 
 export function requestsRoleplay(text) {
   return SCENE_OPEN.test(String(text || '').trim()) && !REAL_WORK.test(String(text || ''));
@@ -56,9 +61,68 @@ function observeSceneReply(roleplay, channel, peer, dialogue, now, startedAt, cf
   return { ...roleplay, seen: { ...roleplay.seen, [channel]: { peer, at: outgoing.lastAt } }, pending: row };
 }
 
+/**
+ * 为角色自然提到的虚构现实小事（无需【剧情】前缀）安排随机区间回话。
+ * 同一时间只保留 1 条待回话；若该回复属于真实工具任务则拒绝登记。
+ */
+export function scheduleActivityFollowup({
+  channel, peer, activity, context = '', replyText = '', inAt = 0, inTs = 0, replyAt = Date.now(),
+  cfg = loadConfig(), now = Date.now(), random = Math.random,
+} = {}) {
+  const cleanActivity = String(activity || '').replace(/\s+/g, ' ').trim().slice(0, 40);
+  if (!cleanActivity || !channel || !peer) return null;
+  if (cfg.rules?.roleplayFollowup?.enabled !== true) return null;
+  if (REAL_WORK.test(cleanActivity) || REAL_WORK.test(String(replyText || '')) || ALREADY_RETURNED.test(String(replyText || ''))) return null;
+
+  const before = readChatData(STORE);
+  const seen = before.seen?.[channel];
+  if (seen?.peer === String(peer) && seen.at >= replyAt) return null;
+  const baseAt = Number(replyAt) > 0 ? Number(replyAt) : now;
+  const row = {
+    channel,
+    peer: String(peer),
+    inAt: Number(inAt) || baseAt,
+    inTs: Number(inTs) || baseAt,
+    replyAt: baseAt,
+    dueAt: dueAfter(baseAt, cfg, random),
+    source: 'auto',
+    activity: cleanActivity,
+    context: String(context || '').replace(/\s+/g, ' ').trim().slice(0, 120),
+  };
+  writeChatData(STORE, {
+    ...before,
+    seen: { ...before.seen, [channel]: { peer: String(peer), at: baseAt } },
+    pending: row,
+  });
+  return row;
+}
+
+async function buildFollowupText(row, { cfg, persona, generate, now }) {
+  if (row.source !== 'auto' || !row.activity) return '（剧情）我回来啦。';
+  const elapsedMin = Math.max(1, Math.round(((now || Date.now()) - (Number(row.replyAt) || now || Date.now())) / MINUTE));
+  if (typeof generate === 'function') {
+    const maxChars = Math.max(16, Math.min(80, Number(cfg?.content?.maxChars) || 60));
+    const personaText = String(persona?.text || '').trim().slice(0, 1000);
+    const prompt = [
+      personaText ? `【人设与口吻】\n${personaText}\n` : '',
+      '【自然回来接茬】',
+      `你大约 ${elapsedMin} 分钟前跟对方说过要去：${row.activity}`,
+      row.context ? `当时语境：${row.context}` : '',
+      `任务：现在你刚忙完（或顺手回来报个进展），按人设自然发一句私聊消息（不超过 ${maxChars} 字），顺着刚才那件小事自然收尾或吐槽一句。`,
+      '要求：不要加「（剧情）」前缀、不要加引号、不要括号动作说明、不要承认自己是 AI。',
+    ].filter(Boolean).join('\n');
+    try {
+      const res = await generate({ prompt, timeoutMs: 12_000, minOutputTokens: 128, reasoningEffort: 'off', tag: 'activity-followup' });
+      const text = String(res?.text || '').replace(/^["'「『]|["'」』]$/g, '').replace(/\s+/g, ' ').trim();
+      if (res?.ok && text && text.length >= 2 && text.length <= maxChars + 20) return text;
+    } catch { /* fall back below */ }
+  }
+  return `${row.activity}刚弄完，我回来了。`;
+}
+
 /** Observe a delivered reply and handle at most one return message outside the ordinary cadence. */
 export async function tickRoleplayFollowup({
-  cfg = loadConfig(), active = () => true, canSend = () => true, now = Date.now, startedAt = now(), random = Math.random, send = sendChatRound,
+  cfg = loadConfig(), active = () => true, canSend = () => true, now = Date.now, startedAt = now(), random = Math.random, send = sendChatRound, generate = null, persona = null,
 } = {}) {
   if (!active()) return false;
   const channel = activeChatChannel(cfg);
@@ -96,7 +160,8 @@ export async function tickRoleplayFollowup({
   const claimed = { ...next };
   delete claimed.pending;
   writeChatData(STORE, claimed);
-  const result = await send({ cfg, to: peer, text: '（剧情）我回来啦。', source: 'roleplay', dryRun: false,
+  const text = await buildFollowupText(row, { cfg, persona, generate, now: at });
+  const result = await send({ cfg, to: peer, text, source: 'roleplay', dryRun: false,
     now: at, split: { enabled: false }, timeoutMs: cfg.send?.timeoutMs,
     canDispatch() {
       const fresh = loadConfig();
@@ -108,7 +173,14 @@ export async function tickRoleplayFollowup({
         sceneStillPending(row, latest);
     },
   });
-  if (result?.reason === 'TOPIC_PREFERENCE_MUTED' && !result.parts) writeChatData(STORE, next);
+  const unsent = result?.attempted === false || result?.dryRun === true ||
+    (result?.reason === 'TOPIC_PREFERENCE_MUTED' && result.parts === 0);
+  if (unsent) {
+    const latest = readChatData(STORE);
+    if (!latest.pending && isDeepStrictEqual(latest.seen, claimed.seen)) {
+      writeChatData(STORE, { ...latest, pending: row });
+    }
+  }
   return result?.ok === true && result.dryRun !== true;
 }
 

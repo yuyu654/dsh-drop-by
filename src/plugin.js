@@ -21,9 +21,11 @@
 //      改的就是它，插件下一拍自动生效（每拍重新读盘，不做缓存）。
 //   4. 默认不改行为：dryRun=true 时只记日志、不发消息。
 
-import fs from 'node:fs';
+import { serviceOf, whenService, noteMount, makeLog, summaryLine } from './host/services.js';
+import { registerReplyContextChannel } from './host/reply-context-channel.js';
+import { observeDeliveredReply } from './chat/post-reply-observer.js';
 import path from 'node:path';
-import { loadConfig, loadState, CONFIG_PATH, LOG_DIR } from './settings/config.js';
+import { loadConfig, loadState, CONFIG_PATH } from './settings/config.js';
 import { tick, tickDueAgreement, tickQqContinuation, qqContinuationEnabled } from './decision/engine.js';
 import { listAgreements, dueAgreement, flushAgreementIntake, pruneAgreements } from './chat/agreements.js';
 import { explorationFeedbackForUi } from './explore/exploration-feedback.js';
@@ -43,10 +45,10 @@ import { inspectMemory } from './decision/memorysource.js';
 import { watchVideo } from './perception/video-host.js';
 import { activeBackgroundTask, bindActionExecutor, isHandledActionMessage, stopBackgroundTask, tryStopBackgroundTaskCommand, tryStopExplorationCommand } from './chat/action-proposal.js';
 import { tickRoleplayFollowup } from './chat/roleplay-followup.js';
-import { sendQqText } from './chat/qq-send.js';
+import { createTaskCallbacks } from './chat/task-callbacks.js';
 import { pendingRollovers } from './chat/session-rollover.js';
 import { qqRolloverAdapter } from './chat/qq-rollover-adapter.js';
-import { isBridgeManagedMessage } from './chat/qq-debounce.js';
+import { fullQqIncomingText, isBridgeManagedMessage } from './chat/qq-debounce.js';
 import { executeQqCommand } from './chat/qq-command.js';
 import { createExplorationMedia } from './explore/explore-media.js';
 import { syncBuiltinExploreFeeds } from './explore/explore-feeds.js';
@@ -58,10 +60,11 @@ import {
   listExtensions, notifyExternalMoodMessage, shouldUseBuiltinEmotion, inspectActiveMood,
 } from './settings/extensions.js';
 import { chatBinding, chatChanging, markChatBoot, readyDouyinBinding, switchState } from './channels/chat-switch.js';
-import { douyinPeer, douyinPeerName, douyinPrimary, pollDelayMs, readChatData, readDouyinState, sendDouyinText, writeChatData } from './channels/douyin-im.js';
+import { channelRolloverAdapter } from './chat/channel-rollover-adapter.js';
+import { douyinPeer, douyinPeerName, douyinPrimary, pollDelayMs, readDouyinState } from './channels/douyin-im.js';
 import {
   bindInternalDispatcher, dispatchToHostSession, internalPrimary, internalSessionId,
-  observeBoundSessionModel, readInternalState, sendInternalMessage, sharedSessionId, syncInternalHistory,
+  observeBoundSessionModel, readInternalState, sharedSessionId, syncInternalHistory,
 } from './channels/internal.js';
 import { createDouyinSession } from './channels/douyin-session.js';
 import { activeChatChannel, canReadChat, chatDialogue, chatPeer, emotionPeer, sendChatRound } from './channels/external.js';
@@ -90,109 +93,6 @@ const DEFAULTS = {
   // 注册 /api/dsh-drop-by/state
   statusApi: true,
 };
-
-/** 取可选服务（cordis 的 ctx 没有对应 inject 时属性访问会抛，必须走 get + try）。 */
-function serviceOf(ctx, key) {
-  if (!ctx) return null;
-  try {
-    if (typeof ctx.get === 'function') {
-      const v = ctx.get(key);
-      if (v) return v;
-    }
-  } catch {
-    /* 没 inject，往下走 */
-  }
-  try {
-    return ctx[key] ?? null;
-  } catch {
-    return null;
-  }
-}
-
-/**
- * 等一个服务就绪再干活（cordis 的延迟注入）。
- *
- * ⚠️ 为什么必须有这个：`apply()` 是在插件**装载那一刻**跑的，而 `webServer` / `tools`
- * 这些服务由别的插件稍后 provide。那时 `ctx.get('webServer')` 还是 undefined，
- * 老写法（apply 里直接取一次，取不到就算了）就永远挂不上 —— 表现是设置页
- * `GET /api/dsh-drop-by/state` 落到宿主鉴权层，浏览器只看到 HTTP 404。
- * `ctx.inject(deps, cb)` 是 cordis 官方的解法：服务一提供，cb 自己会被调起来。
- *
- * 没有 `ctx.inject`（老宿主 / 裸调用）就退回「当场试一次」，行为跟以前一样。
- */
-function whenService(ctx, name, cb, log) {
-  if (typeof ctx?.inject === 'function') {
-    try {
-      ctx.inject([name], (c) => cb(c || ctx));
-      return;
-    } catch (e) {
-      log?.warn?.(`${name} 延迟注入失败：${String(e?.message || e).slice(0, 120)}`);
-    }
-  }
-  cb(ctx);
-}
-
-/** 往 logs/plugin.log 记一行（宿主 console 拿不到，只能自己留痕）。 */
-function noteMount(msg) {
-  try {
-    const envLog = String(process.env.PG_LOG_DIR || '').trim();
-    const envCfg = String(process.env.PG_CONFIG_PATH || '').trim();
-    // 单元测试未显式隔离日志目录时，不污染真实仓库的 logs/plugin.log
-    if (!envLog && !envCfg && (process.env.NODE_TEST_CONTEXT || process.argv.includes('--test'))) return;
-    const dir = envLog
-      ? path.resolve(envLog)
-      : (envCfg ? path.join(path.dirname(path.resolve(envCfg)), 'logs') : LOG_DIR);
-    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-    fs.appendFileSync(path.join(dir, 'plugin.log'), `${new Date().toISOString()} ${msg}\n`, 'utf8');
-  } catch {
-    /* 日志不该影响主流程 */
-  }
-}
-
-/** 打日志：宿主有 logger 就用它，没有就退 console（headless 调试时看得见）；warn/error 同步落盘。 */
-function makeLog(ctx) {
-  const logger = serviceOf(ctx, 'logger');
-  const tag = '[dsh-drop-by]';
-  const emit = (level, msg) => {
-    if (level === 'warn' || level === 'error') noteMount(`${level}: ${msg}`);
-    try {
-      if (logger && typeof logger[level] === 'function') return logger[level](msg);
-      if (logger && typeof logger === 'function') return logger(msg);
-    } catch {
-      /* 日志永远不该影响主流程 */
-    }
-    const line = `${tag} ${msg}`;
-    if (level === 'error') console.error(line);
-    else if (level === 'warn') console.warn(line);
-    else console.log(line);
-  };
-  return {
-    info: (m) => emit('info', m),
-    warn: (m) => emit('warn', m),
-    error: (m) => emit('error', m),
-  };
-}
-
-const hhmmss = (ts) => {
-  if (!ts) return '—';
-  const d = new Date(ts);
-  const p = (n) => String(n).padStart(2, '0');
-  return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
-};
-
-  /** 一拍的人话摘要（写日志用）。 */
-function summaryLine(r, ms) {
-  const rec = r?.record || {};
-  const bits = [hhmmss(rec.ts), rec.decision || '?', rec.reason || ''];
-  const slot = rec.topic?.slot;
-  if (slot) bits.push(`由头 ${slot}`);
-  const text = rec.content?.text || '';
-  if (text) bits.push(`${rec.content.chars} 字「${text.slice(0, 40)}」`);
-  const dl = rec.delivery;
-  if (dl) bits.push(dl.attempted ? (dl.ok ? '已发' : `发送失败 ${dl.error || ''}`) : `未发 ${dl.reason || ''}`);
-  bits.push(`${Math.round(ms / 100) / 10}s`);
-  return bits.filter(Boolean).join(' · ');
-}
 
 /**
  * 插件主体。
@@ -223,48 +123,7 @@ export function apply(ctx, config = {}) {
   const continuation = createQqContinuation();
   const rolloverFile = path.join(path.dirname(CONFIG_PATH), 'data', 'session-handoff.json');
   const qqAdapter = qqRolloverAdapter();
-  const douyinBindingMeta = (b, cfg) => ({
-    ...b.qqBinding,
-    peerId: b.qqBinding?.peerId || douyinPeer(cfg),
-    peerKind: 'private',
-    peerName: b.qqBinding?.peerName || douyinPeerName(cfg),
-    enabled: true,
-  });
-  const rolloverAdapter = {
-    stripSourceHeader: qqAdapter.stripSourceHeader,
-    bindingFor(id) {
-      const cfg = loadConfig();
-      if (internalPrimary(cfg)) {
-        const sid = internalSessionId();
-        return sid && sid === id ? { peerId: sid, peerKind: 'private' } : null;
-      }
-      if (!douyinPrimary(cfg)) return qqAdapter.bindingFor(id);
-      const b = readyDouyinBinding();
-      if (!b || b.sessionId !== id) return null;
-      const { peerId, peerKind } = douyinBindingMeta(b, cfg);
-      return peerId ? { peerId, peerKind } : null;
-    },
-    bindingMeta(id) {
-      const cfg = loadConfig();
-      if (internalPrimary(cfg)) {
-        const b = chatBinding();
-        return b.sessionId === id || b.preparedSessionId === id
-          ? { ...b.qqBinding, peerId: id, peerKind: 'private', peerName: b.sessionTitle || '内部会话', enabled: true }
-          : null;
-      }
-      if (!douyinPrimary(cfg)) return qqAdapter.bindingMeta(id);
-      const b = chatBinding();
-      return b.sessionId === id || b.preparedSessionId === id ? douyinBindingMeta(b, cfg) : null;
-    },
-    prepareBinding(handoff) {
-      const cfg = loadConfig();
-      if (!douyinPrimary(cfg) && !internalPrimary(cfg)) return qqAdapter.prepareBinding(handoff);
-      const b = chatBinding();
-      if (b.sessionId !== handoff.oldSessionId) return false;
-      writeChatData('external-chat', { ...b, preparedSessionId: handoff.newSessionId });
-      return true;
-    },
-  };
+  const rolloverAdapter = channelRolloverAdapter(qqAdapter);
   const douyin = createDouyinSession({
     getConfig: loadConfig, controller: sessionController, log,
     onIncoming({ cfg, peer, text, ts, item, title }) {
@@ -399,7 +258,10 @@ export function apply(ctx, config = {}) {
   });
   const { runExploration, stopExploration, stopDisabledAutoExploration } = explorationRunner;
 
+  const taskCallbacks = createTaskCallbacks({ send: sendChatRound, active: () => !disposed && opt.enabled !== false, warn: log.warn });
   const actionExecutor = {
+    report: taskCallbacks.report,
+    deferReport: taskCallbacks.deferReport,
     stopExploration,
     run: ({ params }, onRetryEvidence) => runExploration(true, params, onRetryEvidence),
     command: (cmd, cfg, { signal } = {}) => executeQqCommand({
@@ -412,22 +274,6 @@ export function apply(ctx, config = {}) {
       explore: (request) => runExploration(true, null, null, request),
       state: loadExploration, persona: () => loadPersona({ cfg }),
     }),
-    deferReport(entry) {
-      const store = readChatData('task-callbacks');
-      writeChatData('task-callbacks', { pending: [...(store.pending || []), entry] });
-    },
-    async report({ peer, result, cfg, command }) {
-      const text = command ? result?.text || '这条任务没跑完，暂时没有结果。' : !result?.ok ? '这次换源没跑完，我先把这个坑留着。'
-        : result.foundBody ? '换了个站，正文找到了。'
-          : '换了来源找过，还是没拿到正文。';
-      const sent = internalPrimary(cfg)
-        ? await sendInternalMessage({ cfg, sessionId: peer, text, source: 'task' })
-        : douyinPrimary(cfg)
-          ? await sendDouyinText({ cfg, peer, text, source: 'task' })
-          : await sendQqText({ to: peer, text, cfg, confirm: true, track: true });
-      if (!sent.ok || sent.dryRun) log.warn('任务结果没能发到当前主通道：' + (sent.error || '演练模式'));
-      return sent;
-    },
   };
   const releaseActionExecutor = opt.enabled === false ? () => {} : bindActionExecutor(actionExecutor);
   const releaseInternalDispatcher = opt.enabled === false ? () => {} : bindInternalDispatcher(
@@ -435,31 +281,6 @@ export function apply(ctx, config = {}) {
       sessionId, wrapped, cfg, controller: sessionController(), sessions: sessionsHost(), timeoutMs,
     }),
   );
-
-  async function flushTaskResults(cfg) {
-    if (chatChanging() || cfg.dryRun !== false || cfg.send?.enabled !== true) return;
-    const store = readChatData('task-callbacks');
-    const pending = store.pending || [];
-    const channel = activeChatChannel(cfg);
-    const peer = chatPeer(cfg);
-    const index = pending.findIndex(item => item.channel === channel && item.peer === peer);
-    if (index < 0) return;
-    const entry = pending[index];
-    const result = await actionExecutor.report({ ...entry, cfg });
-    if (result?.ok && !result.dryRun) {
-      const latest = readChatData('task-callbacks').pending || [];
-      let removed = false;
-      const kept = latest.filter((item) => {
-        if (!removed && item.channel === entry.channel && item.peer === entry.peer &&
-            JSON.stringify(item.result) === JSON.stringify(entry.result)) {
-          removed = true;
-          return false;
-        }
-        return true;
-      });
-      writeChatData('task-callbacks', { pending: kept });
-    }
-  }
 
   function schedule(delayMs) {
     if (disposed) return;
@@ -475,6 +296,7 @@ export function apply(ctx, config = {}) {
   }
 
   let lastQuickInbound = '';
+  let lastObservedReplyAt = 0;
 
   async function processAgreements(cfg, now) {
     if (opt.enabled === false || cfg.enabled === false || cfg.agreements?.enabled !== true) return false;
@@ -512,8 +334,38 @@ export function apply(ctx, config = {}) {
         const cfg = loadConfig();
         const now = Date.now();
         if (await processAgreements(cfg, now)) return;
+        const obsChannel = activeChatChannel(cfg);
+        const obsPeer = chatPeer(cfg);
+        if (opt.enabled !== false && opt.hostLlm !== false && cfg.enabled !== false &&
+            obsPeer && canReadChat(cfg) && !chatChanging() && !inQuiet(now, cfg.quietHours, cfg.timezone)) {
+          const dlg = chatDialogue(cfg);
+          const outAt = Number(dlg?.outgoing?.lastAt) || 0;
+          if (outAt >= startedAt && outAt > lastObservedReplyAt &&
+              dlg?.incoming?.kind === 'private' && String(dlg.incoming.peer) === String(obsPeer) &&
+              String(dlg.outgoing?.peer) === String(obsPeer) && dlg.outgoing?.text) {
+            lastObservedReplyAt = outAt;
+            const obsGen = agreementLlm(ctx, cfg, { temperature: 0, maxTokens: 256 });
+            if (obsGen) {
+              void observeDeliveredReply({
+                cfg,
+                channel: obsChannel,
+                peer: obsPeer,
+                incomingText: (obsChannel === 'qq' && fullQqIncomingText(dlg.incoming)) || dlg.incoming.text,
+                replyText: dlg.outgoing.text,
+                inAt: dlg.incoming.observedAt,
+                inTs: dlg.incoming.ts,
+                replyAt: outAt,
+                generate: obsGen,
+                now,
+              }).catch(() => {});
+            }
+          }
+        }
+        const roleplayGen = opt.hostLlm === false ? null : agreementLlm(ctx, cfg, { temperature: 0.75, maxTokens: 256 });
         if (await tickRoleplayFollowup({ cfg, startedAt, active: () => !disposed && opt.enabled !== false,
           canSend: () => !running,
+          generate: roleplayGen,
+          persona: loadPersona({ cfg }),
           async send(options) {
             running = true;
             try { return await sendChatRound(options); }
@@ -521,7 +373,7 @@ export function apply(ctx, config = {}) {
           },
         }).catch(error => { log.warn('剧情回话出错：' + String(error?.message || error).slice(0, 160)); return false; })) return;
         if (opt.enabled !== false && cfg.enabled !== false && !running &&
-            (!douyinPrimary(cfg) || !!readyDouyinBinding())) await flushTaskResults(cfg);
+            (!douyinPrimary(cfg) || !!readyDouyinBinding())) await taskCallbacks.flush();
         if (opt.enabled === false || !qqContinuationEnabled(cfg) ||
             inQuiet(now, cfg.quietHours, cfg.timezone) || busyNow(now, cfg) || characterRestAt(cfg, now).asleep) {
           continuation.observe({ incoming: {}, outgoing: {} }, '', now);
@@ -743,6 +595,10 @@ export function apply(ctx, config = {}) {
     });
   }
 
+  const replyContextChannel = opt.enabled !== false ? registerReplyContextChannel({
+    ctx, serviceOf, whenService, log, isDisposed: () => disposed,
+  }) : null;
+
   const sessionHooks = opt.enabled !== false ? registerPluginSessionHooks({
     ctx, pluginName: name, log, serviceOf, whenService,
     isDisposed: () => disposed,
@@ -772,6 +628,7 @@ export function apply(ctx, config = {}) {
       disposed = true;
       stopBackgroundTask();
       stopExploration();
+      replyContextChannel?.stop();
       sessionHooks?.stop();
       compactChatTools.stop();
       releaseActionExecutor();

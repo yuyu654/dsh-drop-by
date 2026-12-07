@@ -137,6 +137,30 @@ test('设置回显及容量生效，专用到点通道只为明确短时约定�
   assert.equal(loadState().real.todaySent, 3);
 });
 
+test('明确未发的到期提醒可以重试，已尝试而回执不明时不重复发送', async (t) => {
+  const { saveConfig } = await import('../src/settings/config.js');
+  const { tickDueAgreement } = await import('../src/chat/due-agreement.js');
+  const { writeChatData } = await import('../src/channels/chat-store.js');
+  const now = abs('2026-11-23T13:00:00');
+  t.mock.method(Date, 'now', () => now);
+  const peer = 'receipt-test';
+  saveConfig({ ...cfg, dryRun: false, quietHours: [], busyHours: [], send: { enabled: true },
+    channels: { primary: 'internal', internal: { enabled: true, read: true, send: true } } });
+  writeChatData('external-chat', { sessionId: peer });
+  writeChatData('agreements', { items: [{ id: 'receipt', title: '取快递', dueAt: now,
+    peer, channel: 'internal', explicit: true, short: true, status: 'pending' }] });
+  for (const attempted of [false, true]) {
+    let dispatches = 0;
+    await tickDueAgreement({ send: async ({ canDispatch }) => {
+      assert.equal(canDispatch(), true);
+      dispatches++;
+      return { ok: false, attempted, parts: 0, error: '控制器断开' };
+    } });
+    assert.equal(dispatches, 1);
+    assert.equal(Boolean(dueAgreement(cfg, now, { channel: 'internal', peer })), !attempted);
+  }
+});
+
 test('QQ 桥短时来信由秒级轮询抽取和到点发送，无需等待普通拍或私聊回复', async (t) => {
   const { apply } = await import('../src/plugin.js');
   const { saveConfig, loadConfig } = await import('../src/settings/config.js');

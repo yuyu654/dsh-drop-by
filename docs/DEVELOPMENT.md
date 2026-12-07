@@ -20,7 +20,18 @@
 
 表中的测试名对应 `tests/<名称>.test.mjs`。新增数据源、心情、记忆或主动由头适配器，从 [扩展接入指南](EXTENSIONS.md) 和 [extensions.js](../src/settings/extensions.js) 查注册契约。安卓采集端见 [鱼鱼状态](fish-condition.md)。
 
+## 重构后的实现位置
+
+- 主动拍由 `decision/engine.js` 编排。输入上下文、候选、草稿、运行状态和日志记录分别见同目录的 `tick-context.js`、`tick-candidates.js`、`tick-draft.js`、`tick-state.js`、`tick-record.js`。
+- 浏览器探索主循环仍在 `explore/explore-browser.js`，浏览器会话、链接筛选和图像处理分别在 `browser-session.js`、`browser-links.js`、`browser-images.js`。桌面感知的 OCR 实现在 `perception/screen-ocr.js`。
+- 私聊中的探索方向和话题偏好由 `chat/conversation-controls.js` 处理。共享会话接力适配在 `chat/channel-rollover-adapter.js`，宿主会话目录在 `channels/host-session-catalog.js`。
+- 设置默认值、字段定义、值转换和界面回显分别在 `settings/config-defaults.js`、`settings/settings-schema.js`、`settings/settings-values.js`、`settings/settings-view.js`。HTTP 配置保存查 `settings/http-save.js`，会话操作查 `settings/http-sessions.js`。
+- 命令行保留 `src/run.js` 入口；命令实现按设置、邮箱与记录、状态检查、决策解释分布在 `src/cli/`。
+
 ## 宿主与发送
+
+- 读取当前通道、收件人、最近对话及发送中标记由 [chat-context.js](../src/channels/chat-context.js) 负责。统一投递入口是 [external.js](../src/channels/external.js) 的 `sendChatRound`。聊天 JSON 的路径解析、读取和写入位于 [chat-store.js](../src/channels/chat-store.js)，沿用既有文件名和 `PG_CHAT_DATA_DIR`。
+- 追查后台回执时，先核对派活时的通道和收件人，再沿 [task-callbacks.js](../src/chat/task-callbacks.js) 检查是否暂存、何时可以向原会话投递。调查小本本漏记时，先查 [agreement-time.js](../src/chat/agreement-time.js) 的入站时间线索，再查 [agreements.js](../src/chat/agreements.js) 的模型输出校验和登记结果。
 
 - [package.json](../package.json) 的主入口是 `src/plugin.js`。`apply(ctx, config)` 管宿主服务挂载、定时器、会话钩子、工具和 HTTP 生命周期。`runOnce` 调用 `engine.tick`。[run.js](../src/run.js) 是 CLI 入口。用 CLI 复现的问题还要看是否依赖 DSH 的注入服务。
 - 一拍的链路是采集和会话读入 → 决策 → 选题和生成 → 发送前重读配置与通道 → 实际发送 → 状态、反馈和解释。真实出站需要过 `dryRun`、`send.enabled`、主通道和相应发送条件。排障先读 `/state` 和 `/diagnostics`，先用 `POST /tick` 的 `{"preview":true}` 验证决定。预演仍可能调用模型，普通 `POST /tick` 和 `--once` 按当前配置运行。

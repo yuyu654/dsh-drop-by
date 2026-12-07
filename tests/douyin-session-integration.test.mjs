@@ -68,4 +68,12 @@ test('read, merge, route and send a real owned turn through the fake host', asyn
   assert.equal(prompts.length, 2);
   assert.match(prompts[1].content[0].text, /我：我去买饭，顺手给你带一份？/);
   assert.equal(/TA：旧消息/.test(prompts[1].content[0].text), false, '已同步过的前情不应重复注入');
+
+  // A host restart can leave a pending message attached to a deleted session.
+  updateDouyinState('dy', s => ({ ...s, flight: { ...s.flight, requestId: 'orphan', sessionId: 'deleted' } }));
+  host.inspect = async () => { throw new Error('ApiSessionNotFound'); };
+  await app.pollNow();
+  assert.equal(readDouyinState('dy').flight, null);
+  assert.equal(readDouyinState('dy').pending.length, 1);
+
 });

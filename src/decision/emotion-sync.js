@@ -1,4 +1,4 @@
-import { emotionPeer } from '../channels/external.js';
+import { emotionPeer } from '../channels/chat-context.js';
 // emotion-sync.js —— 本机自动对齐 emotion-state-portrait 配置，并打通 QQ 对话投喂与状态回读。
 // 不硬编码任何用户路径，换电脑/换 DSH_HOME/换 profile 都按运行环境动态发现。
 import fs from 'node:fs';

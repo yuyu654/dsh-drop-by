@@ -1,6 +1,7 @@
 import { performance } from 'node:perf_hooks';
 import { detectQq } from '../settings/detect.js';
-import { readChatData, writeChatData, douyinInstallation, douyinPeer, drainDouyinSends, originalWatcherDisabled } from './douyin-im.js';
+import { readChatData, writeChatData } from './chat-store.js';
+import { douyinInstallation, douyinPeer, drainDouyinSends, originalWatcherDisabled } from './douyin-im.js';
 
 const boot = performance.timeOrigin;
 export const chatBinding = () => readChatData('external-chat');

@@ -6,8 +6,9 @@ import { loadPersona } from '../decision/persona.js';
 import { inQuiet } from '../perception/schedule.js';
 import { busyNow } from '../perception/holidays.js';
 import { publicExplorationUrl } from '../explore/explore-media.js';
-import { dshHome } from './outbound.js';
-import { activeChatChannel, canReadChat, chatDialogue, chatPeer } from '../channels/external.js';
+import { callbackTransportReady, canDeliverTaskResult, qqTaskPeerEnabled } from './task-callbacks.js';
+export { qqTaskPeerEnabled } from './task-callbacks.js';
+import { activeChatChannel, canReadChat, chatDialogue, chatPeer } from '../channels/chat-context.js';
 import { chatChanging } from '../channels/chat-switch.js';
 import { createHash } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -72,26 +73,9 @@ export function bindActionExecutor(handler) {
   };
 }
 
-function callbackTransportReady(cfg) {
-  const ch = activeChatChannel(cfg);
-  if (ch === 'internal') return canReadChat(cfg) && cfg.channels?.internal?.send !== false;
-  if (ch === 'douyin') return canReadChat(cfg) && cfg.channels.douyin.send !== false;
-  try {
-    const conn = JSON.parse(fs.readFileSync(path.join(dshHome(), 'qq-bridge', 'connection.json'), 'utf8'));
-    return Boolean(conn.httpApiUrl && conn.httpToken);
-  } catch { return false; }
-}
-
 function eligible(cfg, peer, now) {
   return qqTaskPeerEnabled(cfg, peer) && cfg.rules?.actionGate?.enabled === true && cfg.exploration?.web === true &&
     !inQuiet(now, cfg.quietHours, cfg.timezone) && !busyNow(now, cfg);
-}
-
-export function qqTaskPeerEnabled(cfg, peer) {
-  return cfg.enabled !== false &&
-    canReadChat(cfg) && cfg.channels?.[activeChatChannel(cfg)]?.send !== false &&
-    !!peer && chatPeer(cfg) === String(peer) &&
-    cfg.send?.enabled === true && cfg.dryRun === false;
 }
 
 export function retryPlan(state, persona) {
@@ -182,7 +166,9 @@ export function isHandledActionMessage(peer, at, channel = 'qq') {
 async function waitForOrdinaryReply({ peer, consumedAt, cfg, handler }) {
   const limit = consumedAt + Number(cfg.rules?.actionGate?.ackWaitSec ?? 30) * 1000;
   const interval = Math.max(1, Number(cfg.rules?.qqTiming?.pollSec ?? 2)) * 1000;
-  while (executor === handler && activeChatChannel(loadConfig()) === activeChatChannel(cfg)) {
+  while (executor === handler) {
+    const current = loadConfig();
+    if (activeChatChannel(current) !== activeChatChannel(cfg) || chatPeer(current) !== String(peer)) return;
     const { outgoing } = chatDialogue(cfg);
     if (outgoing.peer === String(peer) && outgoing.firstAt >= consumedAt && outgoing.lastAt >= outgoing.firstAt && outgoing.count > 0) return;
     const remaining = limit - Date.now();
@@ -285,12 +271,11 @@ export function consumeQqAction({ peer, kind, text, bridgeText, at, cfg = loadCo
   startQqTask({ peer, cfg, now, handler, taskType: 'explore_retry',
     onStop: () => handler.stopExploration?.(),
     run: (report) => handler.run(action, report),
-    canReport: (fresh) => qqTaskPeerEnabled(fresh, peer),
   });
   return 'accepted';
 }
 
-function startQqTask({ peer, cfg, now, handler, run, canReport, command = false, taskType = 'task', onStop = null }) {
+function startQqTask({ peer, cfg, now, handler, run, command = false, taskType = 'task', onStop = null }) {
   let finished = false;
   let timer;
   let delivery = Promise.resolve();
@@ -309,12 +294,14 @@ function startQqTask({ peer, cfg, now, handler, run, canReport, command = false,
     delivery = delivery.then(async () => {
       await waitForOrdinaryReply({ peer, consumedAt: now, cfg, handler });
       const fresh = loadConfig();
-      if (executor !== handler || controller.signal.aborted || (interim && finished)) return;
-      if (channel !== activeChatChannel(fresh)) {
-        await handler.deferReport?.({ peer, result, channel, command });
-      } else if (callbackTransportReady(fresh) && canReport(fresh)) {
-        await handler.report({ peer, result, cfg: fresh, command });
+      const stillCurrent = () => executor === handler && !controller.signal.aborted && !(interim && finished);
+      if (!stillCurrent()) return;
+      const entry = { peer: String(peer), result, channel, command };
+      if (canDeliverTaskResult(fresh, entry)) {
+        const sent = await handler.report({ ...entry, cfg: fresh }, stillCurrent);
+        if (!sent?.dryRun && sent?.attempted !== false) return;
       }
+      if (!interim && stillCurrent()) await handler.deferReport?.(entry);
     }).catch(() => {});
   };
   const reportOnce = (result) => {
@@ -390,7 +377,6 @@ export function queueQqCommand({ cmd, peer, kind, text, bridgeText, at, cfg, int
   const stopsExploration = cmd.type === 'explore_trigger' || cmd.type === 'resume_after_login';
   startQqTask({ peer, cfg, now, handler, command: true, taskType: cmd.type,
     onStop: stopsExploration ? () => handler.stopExploration?.() : null,
-    canReport: (fresh) => fresh.rules?.qqCommands?.enabled === true && qqTaskPeerEnabled(fresh, peer),
     async run(_report, signal) {
       return await handler.command(cmd, cfg, { signal });
     },

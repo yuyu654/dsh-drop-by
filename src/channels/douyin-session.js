@@ -122,7 +122,7 @@ export function createDouyinSession({ getConfig, controller, prepare, log, onSen
         } catch (err) {
           const msg = String(err?.message || err || '');
           if (/not[_ -]?found|ApiSessionNotFound/i.test(msg)) {
-            update(peer, (prior) => ({ ...prior, flight: null }));
+            updateDouyinState(peer, prior => prior.flight?.requestId === requestId ? { ...prior, flight: null } : prior);
             return;
           }
           throw err;

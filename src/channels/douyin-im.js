@@ -2,29 +2,15 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { execFile } from 'node:child_process';
-import { CONFIG_PATH, loadConfig } from '../settings/config.js';
+import { loadConfig } from '../settings/config.js';
 import { detectPlugin, douyinPluginPeer, dshHome } from '../settings/detect.js';
 
+import { readChatData, writeChatData } from './chat-store.js';
+
+export { channelFile, readChatData, writeChatData } from './chat-store.js';
 export { douyinPluginPeer };
 
 const exec = promisify(execFile);
-export const channelFile = (name) => path.join(process.env.PG_CHAT_DATA_DIR || path.join(path.dirname(CONFIG_PATH), 'data'), name + '.json');
-
-export function readChatData(name) {
-  try { return JSON.parse(fs.readFileSync(channelFile(name), 'utf8')); } catch (error) {
-    if (error.code === 'ENOENT') return {};
-    throw error;
-  }
-}
-
-export function writeChatData(name, data) {
-  const file = channelFile(name);
-  const temp = file + '.' + process.pid + '.tmp';
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(temp, JSON.stringify(data, null, 2) + '\n');
-  fs.renameSync(temp, file);
-}
-
 export const douyinPeer = (cfg, opts = {}) => {
   const explicit = String(cfg?.channels?.douyin?.peerSecUid || '').trim();
   return explicit || douyinPluginPeer(opts.dshHome).secUid;
@@ -158,13 +144,13 @@ export function sendDouyinText({ cfg, peer = douyinPeer(cfg), text, source = 'co
     const current = getConfig();
     if (!douyinPrimary(current) || douyinPeer(current) !== peer || current.enabled === false ||
         !readChatData('external-chat').sessionId || !peer || current.channels.douyin.send === false) {
-      return { ok: false, error: '抖音不是当前可发的主通道' };
+      return { ok: false, attempted: false, parts: 0, error: '抖音不是当前可发的主通道' };
     }
     if (current.dryRun !== false) return { ok: true, dryRun: true };
-    if (current.send?.enabled !== true) return { ok: false, error: '发送总开关已关' };
-    if (!originalWatcherDisabled()) return { ok: false, error: '请关闭抖音原聊天盯梢' };
+    if (current.send?.enabled !== true) return { ok: false, attempted: false, parts: 0, error: '发送总开关已关' };
+    if (!originalWatcherDisabled()) return { ok: false, attempted: false, parts: 0, error: '请关闭抖音原聊天盯梢' };
     const scripts = douyinInstallation();
-    if (!scripts.ready) return { ok: false, error: '缺少 dsh-douyin-scroll 的私信脚本' };
+    if (!scripts.ready) return { ok: false, attempted: false, parts: 0, error: '缺少 dsh-douyin-scroll 的私信脚本' };
     if (canDispatch && !canDispatch(0)) return { ok: false, reason: 'TOPIC_PREFERENCE_MUTED', parts: 0 };
     const firstAt = Date.now();
     try {

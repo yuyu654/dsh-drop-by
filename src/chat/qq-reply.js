@@ -21,8 +21,10 @@ import { consumeCompanionQqOutbound } from './send.js';
 import { recentTurns } from './outbound.js';
 import { REPLY_PACING_RULE, detectWindDownSignals, isExpectedAckForPrompt, isExplicitClose, isMinimalReply } from './chat-rhythm.js';
 import { brushoffMoodEnabled, evaluateBrushoffTurnWithLlm } from './brushoff-mood.js';
-import { agreementAnchor, handleAgreementChatCommandWithLlm, hasRecordedReminder, isAgreementReminderRequest, observeAgreement } from './agreements.js';
+import { agreementIntakeLane, handleAgreementChatCommandWithLlm, hasRecordedAgreement, hasRecordedReminder, isAgreementReminderRequest, observeAgreement } from './agreements.js';
 import { requestsRoleplay } from './roleplay-followup.js';
+import { formatOngoingEventsContext } from './ongoing-events.js';
+import { resolveQqBoundSessionId, stageSystemReplyContext } from '../host/reply-context-channel.js';
 import { forwardCuriosity, observeCuriosity, explorationFeedbackHints, topicInExplorationFeedback } from '../explore/exploration-feedback.js';
 import { inQuiet } from '../perception/schedule.js';
 
@@ -125,6 +127,7 @@ export function qqReplyContext({ peer, kind, cfg = loadConfig(), now = Date.now(
     ? (portrait && !portraitFull.includes(portrait) ? `${portraitFull}；即时心情：${portrait}` : portraitFull)
     : portrait;
   const portraitLine = resolveCombinedMood({ basePortrait, peer: emotionPeer(cfg), now, cfg });
+  const ongoingList = formatOngoingEventsContext({ channel: activeChatChannel(cfg), peer });
   const context = {
     ...(expandExploration && visibleThread ? { 研究进展: describe(visibleThread) } : {}),
     ...(expandExploration && visibleLeisure ? { 休闲发现: describe(visibleLeisure) } : {}),
@@ -150,6 +153,7 @@ export function qqReplyContext({ peer, kind, cfg = loadConfig(), now = Date.now(
         };
       }),
     } : {}),
+    ...(ongoingList.length ? { 近期挂念: ongoingList } : {}),
     ...(compactTopics.length ? { 近期关注: compactTopics } : {}),
     // 只放情绪，不把探索里的业务词（术语、参数、标题）带进私聊：语气层不外泄事实
     ...(mood && toneOf(mood.text) ? { 当前感受: toneOf(mood.text) } : {}),
@@ -197,26 +201,34 @@ export function qqReplyContext({ peer, kind, cfg = loadConfig(), now = Date.now(
   ].join('\n');
 }
 
-export function agreementLlm(ctx, cfg, { temperature = 0, maxTokens = 768 } = {}) {
+export function agreementLlm(ctx, cfg, { temperature = 0, maxTokens = 2048 } = {}) {
   const llm = { ...cfg.content?.llm, retries: 0, temperature, maxTokens };
   const forModel = (model, provider) => makeHostLlm(ctx, { cfg: { ...cfg, content: { ...cfg.content,
     llm: { ...llm, ...(model ? { model, provider } : {}) } } } });
   const host = forModel();
   if (!host.ready) return null;
-  let model = String(cfg.agreements?.model || '').trim();
-  if (!model) {
-    try {
-      const providers = ctx.get?.('llm')?.listProviders?.();
-      const provider = Array.isArray(providers) ? providers.find(item => (item.id || item.provider) === host.provider) : null;
-      model = (Array.isArray(provider?.models) ? provider.models : []).map(row => typeof row === 'string' ? row : row?.id)
-        .find(id => typeof id === 'string' && /(?:flash|mini|lite|nano|haiku)/iu.test(id)) || '';
-    } catch { /* Use this provider's configured model when its catalogue is unavailable. */ }
+  const rawModel = String(cfg.agreements?.model || '').trim();
+  if (rawModel) {
+    const colon = rawModel.indexOf(':');
+    if (colon > 0) {
+      const prov = rawModel.slice(0, colon).trim();
+      const mod = rawModel.slice(colon + 1).trim();
+      if (prov && mod) return forModel(mod, prov).generate;
+    }
+    return rawModel !== host.model ? forModel(rawModel, host.provider).generate : host.generate;
   }
+  let model = '';
+  try {
+    const providers = ctx.get?.('llm')?.listProviders?.();
+    const provider = Array.isArray(providers) ? providers.find(item => (item.id || item.provider) === host.provider) : null;
+    model = (Array.isArray(provider?.models) ? provider.models : []).map(row => typeof row === 'string' ? row : row?.id)
+      .find(id => typeof id === 'string' && /(?:flash|mini|lite|nano|haiku)/iu.test(id)) || '';
+  } catch { /* Use this provider's configured model when its catalogue is unavailable. */ }
   return model && model !== host.model ? forModel(model, host.provider).generate : host.generate;
 }
 
 function agreementExtractor(ctx, cfg) {
-  return agreementLlm(ctx, cfg, { temperature: 0, maxTokens: 768 });
+  return agreementLlm(ctx, cfg, { temperature: 0, maxTokens: 2048 });
 }
 
 // The QQ bridge and the authenticated Douyin poller call this before their reply debounce.
@@ -226,8 +238,9 @@ export function observePrivateMessage(ctx, { peer, kind = 'private', text, at, c
         chatChanging() || inQuiet(Date.now(), cfg.quietHours, cfg.timezone) || !canReadChat(cfg)) return;
     const channel = activeChatChannel(cfg);
     if (!timingOnly) observeCuriosity({ cfg, peer, channel, text, at, forward: forwardCuriosity(text, { item, title }) });
-    const anchors = cfg.agreements?.enabled === true ? agreementAnchor(text, at, cfg) : [];
-    if (!anchors.length || (timingOnly && !anchors.some(anchor => anchor.short))) return;
+    if (cfg.agreements?.enabled !== true) return;
+    const lane = agreementIntakeLane(text, at, cfg);
+    if (!lane || (timingOnly && lane !== 'immediate')) return;
     const extract = agreementExtractor(ctx, cfg);
     if (!extract) return;
     const stillEnabled = () => {
@@ -281,10 +294,14 @@ export async function prepareQqReplyContext(ctx, { peer, kind, text, at } = {}) 
       cfg.channels?.qq?.read === false) return '';
   recordQqDirectionTurn({ peer, kind, text, at, cfg });
   observePrivateMessage(ctx, { peer, kind, text, at, cfg });
+  const boundSessionId = resolveQqBoundSessionId(peer);
   const stopContext = tryStopExplorationCommand({ peer, kind, text, at, cfg })
     || tryStopBackgroundTaskCommand({ peer, kind, text, at, cfg });
-  if (stopContext) return stopContext;
-  if (!qqMergeAvailable(peer)) return buildReplyContext(ctx, { peer, kind, text, at, cfg, observed: true });
+  if (stopContext) return stageSystemReplyContext(stopContext, { sessionId: boundSessionId }) ? '' : stopContext;
+  if (!qqMergeAvailable(peer)) {
+    const built = await buildReplyContext(ctx, { peer, kind, text, at, cfg, observed: true });
+    return built && stageSystemReplyContext(built, { sessionId: boundSessionId }) ? '' : built;
+  }
   const debounceMs = Math.min(15000, Math.max(3000, Number(cfg.rules?.qqTiming?.debounceMs) || 3500));
   const burst = await waitForQqBurst({ peer, text, at, debounceMs });
   if (burst.superseded) return burst.marker;
@@ -299,7 +316,9 @@ export async function prepareQqReplyContext(ctx, { peer, kind, text, at } = {}) 
   } catch {
     context = [ATTRIBUTION_RULE, ACTION_PROMPT_RULE].join('\n');
   }
-  return burst.finish(activeChatChannel(loadConfig()) !== 'qq' || chatChanging() ? QQ_CHANNEL_PAUSED : context, cfg.timezone);
+  if (activeChatChannel(loadConfig()) !== 'qq' || chatChanging()) return burst.finish(QQ_CHANNEL_PAUSED, cfg.timezone);
+  const deliveredViaSystem = context && stageSystemReplyContext(context, { sessionId: boundSessionId });
+  return burst.finish(deliveredViaSystem ? '' : context, cfg.timezone);
 }
 
 export async function buildReplyContext(ctx, input) {
@@ -359,12 +378,19 @@ export async function buildReplyContext(ctx, input) {
       !/【约定小本本/.test(String(context || ''))
     ) {
       for (const entry of reminderEntries) {
+        if (typeof entry?.text !== 'string') continue;
         if (
-          typeof entry?.text === 'string' &&
           isAgreementReminderRequest(entry.text, entry.at, cfg) &&
           await hasRecordedReminder({ cfg, text: entry.text, at: entry.at, peer, channel: activeChatChannel(cfg) })
         ) {
           agreementHint = '【约定小本本已接管】用户正在定一次性提醒，后台「约定小本本」已自动记录并负责到点提醒；按人设自然口头答应即可，不要再额外创建一次性 DSH 定时器/定时任务（用户明确要求周期性重复任务时除外）。';
+          break;
+        }
+        if (
+          agreementIntakeLane(entry.text, entry.at, cfg) &&
+          await hasRecordedAgreement({ cfg, text: entry.text, at: entry.at, peer, channel: activeChatChannel(cfg) })
+        ) {
+          agreementHint = '【约定小本本已记录】后台「约定小本本」已记下这件事，会在合适时机自然跟进；按人设正常聊天即可，不要额外创建 DSH 定时任务或定时器（除非用户明确要求定时提醒）。';
           break;
         }
       }

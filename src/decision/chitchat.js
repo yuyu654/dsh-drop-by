@@ -40,6 +40,7 @@ export function chitchatToday(st, now, tz) {
     count: 0,
     bareCount: 0,
     recentSeeds: Array.isArray(cur?.recentSeeds) ? cur.recentSeeds.slice(-3) : [],
+    ...(cur?.seedCooldowns && typeof cur.seedCooldowns === 'object' ? { seedCooldowns: cur.seedCooldowns } : {}),
     recentTexts: Array.isArray(cur?.recentTexts) ? cur.recentTexts.slice(-5) : [],
     ...(cur?.days && typeof cur.days === 'object' ? { days: cur.days } : {}),
     ...(Number(cur?.ignored) > 0 ? { ignored: cur.ignored } : {}),
@@ -193,7 +194,17 @@ export function noteChitchatSent(st, now, tz, text = '', seedId = '', opts = {})
     st.chitchat.bareCount = prevBare + 1;
   }
   const id = String(seedId || '').trim();
-  if (id) st.chitchat.recentSeeds = [...(Array.isArray(sc.recentSeeds) ? sc.recentSeeds : []), id].slice(-3);
+  if (id) {
+    st.chitchat.recentSeeds = [...(Array.isArray(sc.recentSeeds) ? sc.recentSeeds : []), id].slice(-3);
+    const ts = Number(now) || Date.now();
+    const prevCd = sc.seedCooldowns && typeof sc.seedCooldowns === 'object' ? sc.seedCooldowns : {};
+    const nextCd = {};
+    for (const [k, v] of Object.entries(prevCd)) {
+      if (Number.isFinite(Number(v)) && ts - Number(v) < 30 * 86_400_000) nextCd[k] = Number(v);
+    }
+    nextCd[id] = ts;
+    st.chitchat.seedCooldowns = nextCd;
+  }
   const cleanText = String(text || '').trim().slice(0, 120);
   if (cleanText) {
     st.chitchat.recentTexts = [

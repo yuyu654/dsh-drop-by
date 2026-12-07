@@ -198,3 +198,217 @@ test('createExplorationMedia recognizes sign-in redirect as login-required via u
   assert.equal(sources.length, 1);
   assert.equal(sources[0].evidence, '需要登录');
 });
+
+test('runBrowserExploreLoop skips duplicate look on unchanged screen and guides chapter switch at bottom', async () => {
+  let step = 0;
+  let observeCalls = 0;
+  const prompts = [];
+  const res = await runBrowserExploreLoop({
+    initialQuery: '某部漫画',
+    pinnedTopic: '某部漫画',
+    search: async () => [{ url: 'https://manga.bilibili.com/detail/mc38749', title: '某部漫画', snippet: '简介' }],
+    openTab: async () => ({
+      async open(url) {
+        return {
+          url,
+          title: '002 - 某部漫画',
+          text: '44 45P',
+          links: [],
+          allLinks: [],
+          totalLinks: 0,
+          scrollPercent: 98,
+          screenshot: { data: Buffer.alloc(30_000, 1), mediaType: 'image/jpeg', name: 'view.jpg' },
+          blankCanvas: false,
+        };
+      },
+      async scroll() {
+        return {
+          url: 'https://manga.bilibili.com/mc38749/1950878',
+          title: '002 - 某部漫画',
+          text: '45 45P',
+          links: [],
+          allLinks: [],
+          totalLinks: 0,
+          scrollPercent: 98,
+          atBottom: true,
+          moved: false,
+          screenshot: { data: Buffer.alloc(30_000, 1), mediaType: 'image/jpeg', name: 'view.jpg' },
+          blankCanvas: false,
+        };
+      },
+      async clickText() {
+        // 模拟点击「下一话」未触发跳转，仍停在原 URL
+        return {
+          url: 'https://manga.bilibili.com/mc38749/1950878',
+          title: '002 - 某部漫画',
+          text: '45 45P',
+          links: [],
+          allLinks: [],
+          totalLinks: 0,
+          scrollPercent: 98,
+          screenshot: { data: Buffer.alloc(30_000, 1), mediaType: 'image/jpeg', name: 'view.jpg' },
+          blankCanvas: false,
+        };
+      },
+      async close() {},
+    }),
+    saveImage: async () => ({ id: 'img-1' }),
+    observeImage: async () => {
+      observeCalls += 1;
+      return { ok: true, text: '艾栩看到红气泡写着驳回' };
+    },
+    generate: async ({ prompt }) => {
+      prompts.push(prompt);
+      step += 1;
+      if (step === 1) return { ok: true, text: '{"action":"open","url":"https://manga.bilibili.com/mc38749/1950878"}' };
+      if (step === 2) return { ok: true, text: '{"action":"look","prompt":"看对白"}' };
+      if (step === 3) return { ok: true, text: '{"action":"look","prompt":"再看一遍对白"}' };
+      if (step === 4) return { ok: true, text: '{"action":"scroll","direction":"down"}' };
+      if (step === 5) return { ok: true, text: '{"action":"click_text","text":"下一话"}' };
+      return { ok: true, text: '{"action":"done","summary":"到达第002话末尾"}' };
+    },
+    allowDocumentUrl: (u) => u.startsWith('https://manga.bilibili.com/'),
+  });
+
+  assert.equal(observeCalls, 1);
+  assert.match(prompts[3], /不要重复 look 同一屏/);
+  assert.match(prompts[4], /"atBottom":true/);
+  assert.match(prompts[4], /https:\/\/manga\.bilibili\.com\/detail\/mc38749/);
+  assert.match(prompts[5], /"urlChanged":false/);
+  assert.match(prompts[5], /回目录页找下一话/);
+  assert.equal(res.stepsUsed, 6);
+});
+
+test('formatMemoryHint prefers latest chapter URL over stale progressSource and recent memory beats old snowballing hits', async () => {
+  const { formatMemoryHint, recallExplorationMemories } = await import('../src/explore/exploration-memory.js');
+  const now = Date.UTC(2026, 11, 5, 2, 45, 0);
+  const DAY = 86_400_000;
+
+  const hint = formatMemoryHint(
+    [
+      {
+        topic: '哆哆嗦嗦逃离你',
+        text: '第002话页面显示共45页，正文没读到。',
+        next: '等正文可读确认艾栩拒绝什么',
+        checkpoint: '第002话 28/45',
+      },
+    ],
+    {
+      topic: '哆哆嗦嗦逃离你',
+      progress: '第002话第44页确认：驳回！',
+      checkpoint: '第003话 约10%（42P，迎新会开场；第002话已到44/45页）',
+      next: '往后看迎新会',
+      progressSource: {
+        url: 'https://manga.bilibili.com/mc38749/1950878?',
+        title: '002 - “哆哆嗦嗦”逃离你',
+        evidence: '网页画面',
+      },
+      sources: [
+        {
+          url: 'https://manga.bilibili.com/mc38749/1950879?',
+          title: '003 - “哆哆嗦嗦”逃离你',
+          evidence: '网页画面',
+        },
+        {
+          url: 'https://manga.bilibili.com/mc38749/1950878?',
+          title: '002 - “哆哆嗦嗦”逃离你',
+          evidence: '网页画面',
+        },
+      ],
+    },
+  );
+  assert.match(hint, /上次页面：https:\/\/manga\.bilibili\.com\/mc38749\/1950879\?/);
+  assert.doesNotMatch(hint, /下一步：等正文可读确认艾栩拒绝什么/);
+
+  const memories = [
+    {
+      id: 'old_snowball',
+      mode: 'research',
+      topic: '哆哆嗦嗦逃离你',
+      text: '第002话28/45正文没读到',
+      importance: 1,
+      at: now - 10 * DAY,
+      reinforcedAt: now - 1000,
+      hits: 29,
+    },
+    {
+      id: 'fresh_progress',
+      mode: 'research',
+      topic: '哆哆嗦嗦逃离你',
+      text: '第003话迎新会开场端着芝士球和炸鸡',
+      importance: 0.7,
+      at: now - 1000,
+      reinforcedAt: null,
+      hits: 0,
+    },
+  ];
+  const recalled = recallExplorationMemories(memories, { query: '哆哆嗦嗦逃离你', now, limit: 2, requireMatch: true });
+  assert.equal(recalled[0].id, 'fresh_progress');
+});
+
+test('Bug 11 & 12: 连续空白画布滚动触发停止提示；清晰漫画页连续只滚动不 look 触发识图提醒', async () => {
+  // 1) 连续 3 次 blankCanvas=true 的滚动，第 3 步 trace 应给出停止盲目滚动的提示
+  let blankScrolls = 0;
+  let capturedPrompts = [];
+  const blankActions = [
+    '{"action":"open","url":"https://manga.bilibili.com/mc38749/1950879"}',
+    '{"action":"scroll","direction":"down"}',
+    '{"action":"scroll","direction":"down"}',
+    '{"action":"scroll","direction":"down"}',
+    '{"action":"done","summary":"画布空白收尾"}',
+  ];
+  let idx1 = 0;
+  await runBrowserExploreLoop({
+    maxSteps: 8,
+    initialQuery: '哆哆嗦嗦逃离你',
+    search: async () => [{ url: 'https://manga.bilibili.com/detail/mc38749', title: '目录', snippet: '' }],
+    openTab: async () => ({
+      async open(url) {
+        return { url, title: '003', text: '4 42P 显示工具栏', links: [], scrollPercent: 10, screenshot: { data: Buffer.from('tiny') }, blankCanvas: true };
+      },
+      async scroll() {
+        blankScrolls += 1;
+        return { url: 'https://manga.bilibili.com/mc38749/1950879', title: '003', text: '4 42P 显示工具栏', links: [], scrollPercent: 10 + blankScrolls * 10, screenshot: { data: Buffer.from('tiny') }, blankCanvas: true, moved: true };
+      },
+      async close() {},
+    }),
+    observeImage: async () => ({ ok: true, text: '画面' }),
+    saveImage: async () => ({ id: 'img1' }),
+    generate: async ({ prompt }) => {
+      capturedPrompts.push(prompt);
+      return { ok: true, text: blankActions[idx1++] || '{"action":"done","summary":"ok"}' };
+    },
+  });
+  assert.match(capturedPrompts.at(-1), /已连续 3 屏画布空白/);
+
+  // 2) 清晰画面（blankCanvas=false）下连续 2 次只滚动不 look，trace 应提醒调用 look
+  let visualScrolls = 0;
+  const visualPrompts = [];
+  const visualActions = [
+    '{"action":"open","url":"https://manga.bilibili.com/mc38749/1950879"}',
+    '{"action":"scroll","direction":"down"}',
+    '{"action":"scroll","direction":"down"}',
+    '{"action":"done","summary":"done"}',
+  ];
+  let idx2 = 0;
+  await runBrowserExploreLoop({
+    maxSteps: 8,
+    openTab: async () => ({
+      async open(url) {
+        return { url, title: '003', text: '4 42P 显示工具栏', links: [], scrollPercent: 10, screenshot: { data: Buffer.alloc(30000, 1) }, blankCanvas: false };
+      },
+      async scroll() {
+        visualScrolls += 1;
+        return { url: 'https://manga.bilibili.com/mc38749/1950879', title: '003', text: '4 42P 显示工具栏', links: [], scrollPercent: 10 + visualScrolls * 10, screenshot: { data: Buffer.alloc(30000, 1) }, blankCanvas: false, moved: true };
+      },
+      async close() {},
+    }),
+    observeImage: async () => ({ ok: true, text: '画面' }),
+    saveImage: async () => ({ id: 'img1' }),
+    generate: async ({ prompt }) => {
+      visualPrompts.push(prompt);
+      return { ok: true, text: visualActions[idx2++] || '{"action":"done","summary":"ok"}' };
+    },
+  });
+  assert.match(visualPrompts.at(-1), /请立刻调用 look 识图读画格/);
+});

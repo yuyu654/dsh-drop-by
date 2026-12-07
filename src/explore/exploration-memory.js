@@ -147,10 +147,12 @@ export function scoreExplorationMemory(item, { now = Date.now(), query = '', hal
   if (!item || typeof item !== 'object') return 0;
   const anchor = Number(item.reinforcedAt) || Number(item.at) || now;
   const ageDays = Math.max(0, (now - anchor) / DAY_MS);
+  const creationAgeDays = Math.max(0, (now - (Number(item.at) || now)) / DAY_MS);
   const hl = Math.max(1, Number(halfLifeDays) || DEFAULT_HALF_LIFE_DAYS);
   const decay = Math.pow(0.5, ageDays / hl);
   const baseImportance = Math.min(1, Math.max(0.2, Number(item.importance) || 0.5));
-  const hitsBoost = Math.min(0.25, (Number(item.hits) || 0) * 0.05);
+  const hitsBoost = Math.min(0.1, (Number(item.hits) || 0) * 0.02);
+  const recencyBoost = 0.65 * Math.pow(0.5, creationAgeDays / 3.5);
   let relevance = 0;
   const qTerms = extractMemoryTerms(query, 10);
   const rawQuery = String(query || '').normalize('NFKC').trim();
@@ -181,7 +183,7 @@ export function scoreExplorationMemory(item, { now = Date.now(), query = '', hal
     }
   }
   return {
-    score: (baseImportance + hitsBoost) * decay + relevance,
+    score: (baseImportance + hitsBoost) * decay + recencyBoost + relevance,
     decay,
     matched: relevance > 0,
   };
@@ -306,11 +308,47 @@ export function recallExplorationMemories(existing = [], {
   return ranked.slice(0, limit).map((x) => x.item);
 }
 
+function maxChapterInText(text) {
+  const nums = [];
+  for (const m of String(text || '').matchAll(/(?:第\s*0*(\d{1,5})\s*[话話章回节集卷]|^0*(\d{1,5})(?:\s|[-._：:]|$)|(?:ch|ep|chapter|episode)[.\s_-]*0*(\d{1,5})\b)/gi)) {
+    const n = Number(m[1] || m[2] || m[3]);
+    if (Number.isFinite(n) && n > 0) nums.push(n);
+  }
+  return nums.length ? Math.max(...nums) : null;
+}
+
+function pickLatestProgressUrl(activeEntry) {
+  if (!activeEntry) return '';
+  const progressSrc = activeEntry.progressSource?.url ? activeEntry.progressSource : null;
+  const checkpointCh = maxChapterInText(activeEntry.checkpoint);
+  const progressCh = progressSrc ? maxChapterInText(progressSrc.title || progressSrc.url) : null;
+  const candidates = (Array.isArray(activeEntry.sources) ? activeEntry.sources : [])
+    .filter((s) => s?.url && /^https?:\/\//i.test(String(s.url).trim()) && /正文|画面/.test(String(s.evidence || '')));
+  if (candidates.length) {
+    if (checkpointCh != null) {
+      const cpMatch = candidates.find((s) => maxChapterInText(s.title || s.url) === checkpointCh);
+      if (cpMatch) return String(cpMatch.url).trim();
+    }
+    let best = progressSrc;
+    let bestCh = progressCh ?? -1;
+    for (const s of candidates) {
+      const ch = maxChapterInText(s.title || s.url);
+      if (ch != null && ch > bestCh) {
+        best = s;
+        bestCh = ch;
+      }
+    }
+    if (best?.url) return String(best.url).trim();
+  }
+  return String(progressSrc?.url || '').trim();
+}
+
 /** 将召回的记忆压缩成适合喂给浏览器 Agent 或规划器的简短前情提示。 */
 export function formatMemoryHint(memories = [], activeEntry = null) {
   const lines = [];
+  const activeCh = maxChapterInText(activeEntry?.checkpoint || activeEntry?.progress);
   if (activeEntry?.topic && (activeEntry.progress || activeEntry.next || activeEntry.checkpoint)) {
-    const lastUrl = String(activeEntry.progressSource?.url || '').trim();
+    const lastUrl = pickLatestProgressUrl(activeEntry);
     const parts = [
       `上次进度（${activeEntry.topic}）：${activeEntry.progress || ''}`,
       activeEntry.checkpoint ? `已看到：${activeEntry.checkpoint}` : '',
@@ -320,7 +358,9 @@ export function formatMemoryHint(memories = [], activeEntry = null) {
     lines.push(parts.join('；'));
   }
   for (const m of Array.isArray(memories) ? memories.slice(0, 3) : []) {
-    const text = [m.topic, m.text, m.next ? `下一步：${m.next}` : ''].filter(Boolean).join(' — ');
+    const memCh = maxChapterInText(`${m.checkpoint || ''} ${m.text || ''}`);
+    const isStaleOlderChapter = activeCh != null && memCh != null && memCh < activeCh;
+    const text = [m.topic, m.text, !isStaleOlderChapter && m.next ? `下一步：${m.next}` : ''].filter(Boolean).join(' — ');
     if (text && !lines.some((l) => l.includes(m.text.slice(0, 24)))) lines.push(text);
   }
   return lines.join('\n').slice(0, 720);

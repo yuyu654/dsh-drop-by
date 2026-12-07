@@ -125,7 +125,8 @@ export async function tickDueAgreement({ active = () => true, send = sendChatRou
   }
   if (!result?.ok) {
     const errTxt = String(result?.error || result?.reason || '');
-    const uncertain = Boolean(result?.parts > 0 || /timeout|timed out|abort/i.test(errTxt));
+    const uncertain = result?.parts > 0 || result?.attempted === true ||
+      (result?.attempted !== false && /timeout|timed out|abort/i.test(errTxt));
     if (uncertain) markAgreementSent(item.id, cfg, Date.now());
     else releaseAgreement(item.id, cfg, Date.now());
     return { ok: false, reason: 'SEND_FAILED' };

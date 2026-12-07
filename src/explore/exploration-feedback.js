@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { CURIOSITY_DEFAULTS } from '../settings/config.js';
-import { readChatData, writeChatData } from '../channels/douyin-im.js';
+import { readChatData, writeChatData } from '../channels/chat-store.js';
 
 const FILE = 'exploration-feedback';
 const hash = (value) => createHash('sha256').update(JSON.stringify(value)).digest('hex').slice(0, 24);

@@ -10,92 +10,59 @@
 //   · generate —— 生成一句话用的实现。命令行走 spawn dsh CLI（llm.js）；
 //                 插件走宿主自己的 ctx.llm（hostllm.js），省掉一次 Electron 冷启动。
 //   · llmReady —— 由调用方告诉 compose「这套环境能不能用 llm」，省得它自己探测。
+
 import { loadConfig, loadState, saveState } from "../settings/config.js";
 import { probe, classifyActivity, anticheatRunning } from "../perception/probe.js";
 import { isFullscreenBlocked } from "../perception/fullscreen-guard.js";
 import { readChannels } from "../channels/index.js";
-import { decide, presenceOf, checkTierGap, REASONS } from "./decide.js";
-import { append, appendOnce } from "../settings/logger.js";
+import { decide, checkTierGap } from "./decide.js";
+import { append } from "../settings/logger.js";
 import { pruneOldRecords, recordDay } from "../settings/retention.js";
-import { hhmm, agoSec, healthDay, dayKey } from "../settings/time.js";
-import { inQuiet, inWindows } from "../perception/schedule.js";
-export { tickDueAgreement } from '../chat/due-agreement.js';
+import { hhmm } from "../settings/time.js";
+import { inQuiet } from "../perception/schedule.js";
 import { markAgreementFollowedUp } from '../chat/agreements.js';
-export { qqContinuationEnabled, tickQqContinuation } from '../chat/qq-continuation-tick.js';
 import { rememberExplorationShare } from "../explore/exploration-feedback.js";
 import { busyNow } from "../perception/holidays.js";
 import { activeChatChannel, canReadChat, chatDialogue, chatPeer, emotionPeer, externalInFlight, sendChatRound } from '../channels/external.js';
-import { douyinPrimary } from '../channels/douyin-im.js';
 import { chatChanging, readyDouyinBinding } from '../channels/chat-switch.js';
 import { recordActionOutbound } from '../chat/action-proposal.js';
 import { appendEmotionInbox } from './emotion-sync.js';
 import { buildContext, selfMtime, lastHerMessage } from "./context.js";
-import { topicCandidates, withForwardContent, fishStale, tierOfSlot, answerableOn, agreementTopic } from "./topics.js";
-import { chitchatGate, chitchatTopic, noteChitchatSent, bareRemainingToday, chitchatYield, chitchatJudgeNo, recentChitchatTexts, reviewChitchatDraft } from "./chitchat.js";
-import { restFor } from "./bedtime.js";
+import { topicCandidates, withForwardContent, tierOfSlot } from "./topics.js";
+import { noteChitchatSent, chitchatYield, chitchatJudgeNo } from "./chitchat.js";
 import { characterRestAt, WIND_DOWN_HINT, WOKEN_HINT } from "./character-rest.js";
-import { closingCooldownActive, isHotChat } from "../chat/chat-rhythm.js";
+import { closingCooldownActive } from "../chat/chat-rhythm.js";
 import { evaluateBrushoffNoReply, noteProactiveForBrushoff } from "../chat/brushoff-mood.js";
 import { contextFeatures, detectBusySpeech, scoreReceptivity } from "./receptivity.js";
-import { pickSeed, conversationLine } from "./seeds.js";
 import { detectTriggers } from "./triggers.js";
 import { summarizeVideo, readCache as readVideoCache } from "../perception/videosum.js";
-import { outboundFor, answeredAlready, recentOutbound, recentTurns, douyinLastInbound } from "../chat/outbound.js";
+import { outboundFor, answeredAlready, recentOutbound, recentTurns } from "../chat/outbound.js";
 import { settle, sweep, noteSent, noteProactive, topicPreferenceMode, adaptiveExtraMin } from "./feedback.js";
 import { generate as llmGenerate } from "./llm.js";
-import { clean, compose, composeDraft, guard } from "./compose.js";
-import { loadPersona, qqContinuationTone } from "./persona.js";
+import { compose, guard } from "./compose.js";
+import { loadPersona } from "./persona.js";
 import { buildSnapshot } from "./snapshot.js";
 import { shadowEligible, shadowRate, runShadow } from "./shadow.js";
 import { maybeWriteYesterdayReport } from "./report.js";
 import { judgeDecision } from "./judge.js";
-import { l3Screen, screenHints, screenFacts } from "../perception/perception.js";
 import { pollFishMail } from "../perception/fishmail.js";
 import { explainRun } from './explain.js';
-import { pickNoReply, judgeAway } from "../chat/noreply.js";
-import { readSignals, signalFacts, needL3 } from "../perception/signals.js";
-import { readMemory } from "./memorysource.js";
-import { runQqContinuation } from "../chat/qq-continuation.js";
-import { explorationMood, loadExploration, styleApprovedDraft, toneOf } from "../explore/explore.js";
+import { explorationMood, loadExploration } from "../explore/explore.js";
 import { portraitMood } from "./emotion-portrait.js";
 import { readPortraitMoodMap } from "./emotion-sync.js";
 import { resolveCombinedMood, notifyExternalMoodMessage, shouldUseBuiltinEmotion } from "../settings/extensions.js";
 import { isBridgeManagedMessage } from '../chat/qq-debounce.js';
-import { isHandledActionMessage, prepareActionProposal, RETRY_QUESTION } from '../chat/action-proposal.js';
-import { publicExplorationUrl } from "../explore/explore-media.js";
-import { projectQuestion, recordProjectQuestion, captureProjectAnswer, projectMemory, proactiveProjectBlock, writeProjectQuestion } from "../chat/project-chat.js";
+import { isHandledActionMessage } from '../chat/action-proposal.js';
+import { recordProjectQuestion, captureProjectAnswer } from "../chat/project-chat.js";
+import { freshDayState, previewState, settleBackfill, isScreenLocked, recordSendState, trackPcPresence } from './tick-state.js';
+import { buildTickRecord } from './tick-record.js';
+import { selectCandidates } from './tick-candidates.js';
+import { prepareTickContext } from './tick-context.js';
+import { draftTickMessage } from './tick-draft.js';
 
-const CHITCHAT_MISSES = {
-  NO_CHITCHAT_BUDGET: 'chitchat_budget',
-  NO_CHITCHAT_WINDOW: 'chitchat_window',
-  NO_CHITCHAT_COOLDOWN: 'chitchat_cooldown',
-  CHITCHAT_NO_JUDGE: 'chitchat_no_judge',
-  CHITCHAT_REPLY_PENDING: 'chitchat_reply_pending',
-};
-
-function freshDayState(st, day) {
-  if (!st.day || st.day !== day) {
-    st.day = day;
-    st.real = { todaySent: 0, lastSendAt: 0 };
-    st.sim = { todaySent: 0, lastSendAt: 0, lastTrack: null };
-  }
-  st.real ||= { todaySent: 0, lastSendAt: 0 };
-  st.sim ||= { todaySent: 0, lastSendAt: 0 };
-  return st;
-}
-
-function previewState(st) {
-  if (!st.content || (!st.sim?.lastSendAt && st.pending?.dryRun !== true)) return st;
-  // Older rehearsals also wrote into the shared topic history. Keep the
-  // markers that only successful delivery can update. Real timing and
-  // feedback still come from st.real, channel history, and st.feedback.
-  const realOnly = [
-    'lastAgendaNight', 'lastAgendaSoon', 'lastExamSoon', 'lastExamReview',
-    'lastNoReplyFor', 'lastRetryProposalAt', 'sharedExplorationIds', 'sharedLinkTopics', 'explorationLoginNotices',
-  ];
-  const content = Object.fromEntries(realOnly.filter(key => Object.hasOwn(st.content, key)).map(key => [key, st.content[key]]));
-  return { ...st, content };
-}
+export { tickDueAgreement } from '../chat/due-agreement.js';
+export { qqContinuationEnabled, tickQqContinuation } from '../chat/qq-continuation-tick.js';
+export { trackPcPresence } from './tick-state.js';
 
 function resolveMoodState({ cfg, persona, now }) {
   const explored = cfg.exploration?.mood === true ? explorationMood(loadExploration(), persona, now, cfg.exploration) : null;
@@ -108,76 +75,6 @@ function resolveMoodState({ cfg, persona, now }) {
     : portraitShort;
   const portrait = resolveCombinedMood({ basePortrait, peer: emotionPeer(cfg), now, cfg });
   return { explored, portrait };
-}
-
-/** 回填：上一条 SEND 之后，她有没有在窗口内真的说话。 */
-/**
- * 电脑侧的存在记录：连续坐了多久、刚才离开过又回来没有。
- * 不接手机 App 时这是仅有的「她在不在 / 在干什么」信号，所以每拍都算一遍，
- * 但它只当由头素材，不参与「发不发」的判定。
- */
-function isScreenLocked(sys) {
-  if (sys?.locked === true) return true;
-  return Array.isArray(sys?.procs) && sys.procs.some((p) => String(p).toLowerCase() === 'logonui');
-}
-
-export function trackPcPresence(st, sys, now, cfg) {
-  const locked = isScreenLocked(sys);
-  const idleSec =
-    typeof sys?.idle_ms === 'number' && sys.idle_ms >= 0 ? Math.round(sys.idle_ms / 1000) : null;
-  if (idleSec == null && !locked) return null; // 探针没读到：不猜，保持上一次的记录
-  const awaySec = Number(cfg?.idle?.awaySec) || 600; // 不设隐藏下限：她在设置页里改成多少就是多少
-  // 「这一晚」按 4 点起算：凌晨还醒着不该在 0 点被清零重新计时
-  const day = healthDay(now, cfg.timezone, 4);
-  const pc =
-    st.pc && st.pc.day === day
-      ? st.pc
-      : { day, activeSince: 0, awaySince: 0, lastReturnAt: 0, lastAwayMs: 0, locked: false };
-  let event = null;
-
-  if (locked) {
-    // 系统锁屏（例如 UU 远控退出后自动锁屏）：不累计 awaySince，也不保持 activeSince；
-    // 解锁后自然不会伪造「出去很久刚回电脑前」的 return 事件。
-    pc.locked = true;
-    pc.awaySince = 0;
-    pc.activeSince = 0;
-  } else {
-    pc.locked = false;
-    if (idleSec <= awaySec) {
-      // 人在：从「离开」切回「在」——记下这次离开了多久
-      if (!pc.activeSince) pc.activeSince = now;
-      if (pc.awaySince) {
-        pc.lastAwayMs = now - pc.awaySince;
-        pc.lastReturnAt = now;
-        pc.awaySince = 0;
-        event = 'return';
-      }
-    } else {
-      if (!pc.awaySince) pc.awaySince = now;
-      pc.activeSince = 0; // 走开了就不再算「连续坐着」
-    }
-  }
-
-  st.pc = pc;
-  return event;
-}
-
-function settleBackfill(st, cfg, now, lastUserTs) {
-  if (cfg.rules?.backfill === false) return null;
-  const p = st.pending;
-  if (!p) return null;
-  const winMs = Math.max(1, Number(cfg.rules?.backfillWindowMin) || 30) * 60_000;
-  const within = now - p.at <= winMs;
-
-  if (within && lastUserTs && lastUserTs > p.at) {
-    st.pending = null;
-    return { hit: true, waitedSec: Math.round((lastUserTs - p.at) / 1000), track: p.track, at: p.at };
-  }
-  if (!within) {
-    st.pending = null;
-    return { hit: false, waitedSec: null, track: p.track, at: p.at };
-  }
-  return null;
 }
 
 export async function tick({
@@ -362,185 +259,24 @@ export async function tick({
       const text = String(cfg.content.fixedText ?? '1');
       content = { ok: true, text, source: 'fixed', slot: 'fixed', chars: text.length, violations: [] };
     } else {
-      ctx = buildContext({ cfg, now, st, ch, sys, tz });
-      ctx.characterWindDown = d.track === 'proactive' && characterRest.windDown;
-      ctx.characterWoken = d.track === 'reply' && ch.lastUserChannel === channel && ch.lastUserTs > 0 &&
-        characterRestAt(cfg, ch.lastUserTs).asleep;
-      ctx.projectMemory = projectMemory(cfg, st, now);
-      ctx.clock = hhmm(now, tz);
-      // 别的记忆插件里记着的事：只读，读不到还是照常写；有它句子才有「以前」。
-      ctx.memory = readMemory({ cfg, now });
-      memory = ctx.memory;
-      // 我最近真发出去的那几条（跨通道），给 compose 防「连着几天一个开头」。
-      ctx.recentOutbound = recentOutbound({ limit: 5, cfg });
-      // 阶段 3：这一拍是哪种自然事件挑起的（没有就是 null），给由头/快照当素材。
-      ctx.trigger = triggers.fired[0] || null;
-      // 数据断供提醒：超过阈值只记一条日志，且一天只记一次——不写 state（dryRun 也不碰）。
-      const stale = fishStale(ctx.fish, cfg, now);
-      if (phoneOn && cfg.sources?.phone?.staleGuard !== false && (stale.stale || !ctx.fish.ok)) {
-        phone = { ...stale, missing: !ctx.fish.ok };
-      }
-      if (!preview && phoneOn && stale.stale) {
-        appendOnce(
-          { kind: 'fish_stale', ageHours: Math.round(stale.ageHours), limitHours: stale.limitHours, lastDate: ctx.fish.date || '' },
-          now,
-          tz,
-          cfg,
-        );
-      }
-      // 等待型候选只在有用户约定时入选。判断按原消息缓存，后续来信会让旧候选失效。
-      ctx.noReply = null;
-      const rejectedTopics = [];
-      d.rejectedTopics = rejectedTopics;
-      if (cfg.content?.topics?.noReply !== false && !busy) {
-        // 通道侧的 lastUserTs 有时读不到（比如只在 QQ 上说过、这一拍抖音优先），
-        // 用 ctx.her（对话解析出的「她最后一句」）兜底，否则会拿一条她其实已经应过的旧消息去追问。
-        const herTs = Math.max(Number(ch.lastUserTs) || 0, Number(ctx.her?.lastTs) || 0) || null;
-        // 抖音那条时间线要单独算：她在抖音回过、QQ 又早没说话，不能当成「没回」。
-        const herOnDouyin = Number(douyinLastInbound({ cfg })?.ts) || 0;
-        const cand = pickNoReply({ st, cfg, now, herTs, herOnDouyin });
-        if (cand && st.content?.lastNoReplyFor !== cand.key) {
-          let verdict = st.noReply && st.noReply.key === cand.key ? st.noReply.verdict || null : null;
-          if ((!verdict || (verdict.judge === 'llm' && verdict.followUp == null)) && cfg.content?.topics?.noReplyJudge !== false) {
-            const afterHerMin = Math.max(0, Number(cfg.content?.topics?.noReplyAfterHerMin ?? 120));
-            const herOk = !herTs || now - herTs >= afterHerMin * 60000;
-            if (herOk) {
-              verdict = await judgeAway({ cand, ctx, cfg, now, tz, generate: gen || llmGenerate, llmReady });
-              st.noReply = { key: cand.key, verdict };
-            }
-          }
-          if (verdict?.followUp === true && cfg.content?.topics?.noReplyJudge !== false) {
-            ctx.noReply = { ...cand, verdict };
-          } else {
-            rejectedTopics.push({ slot: 'noReply', reason: verdict?.followUp === false ? 'NO_FOLLOWUP_AGREEMENT' : 'FOLLOWUP_UNCONFIRMED' });
-          }
-        }
-      }
-      // —— L2/L3/结构化信号必须在 compose 之前算：否则模型写的这句话里永远没有「她这会儿在干什么」。
-      //   L2 是纯函数，0 成本；L3 要截屏 + OCR（约 0.5–12 秒），所以受 everyMin 节流，
-      //   而且它只当「给模型一点具体物件」用，不参与发不发。
-      //   signals 是不截屏那一路：窗口标题 + 浏览器标签页 + 编辑器文件，几毫秒，默认开。
-      activity = activityNow;
-      // 反作弊保护：WeGame/腾讯系游戏在跑时，窗口标题、浏览器标签、截屏一律不读，
-      // 免得在带反作弊的进程旁边被当成外挂行为（2026-11-08 她提的）。键鼠空闲照读——那不含进程信息。
-      const antiProc = anticheatRunning(sys, cfg);
-      if (antiProc) {
-        activity = null;
-        signals = { ok: false, reason: 'ANTICHEAT', proc: antiProc };
-        screen = { ok: false, reason: 'ANTICHEAT' };
-      } else if (cfg.perception?.signals?.enabled !== false) {
-        signals = await readSignals({ cfg, sys, now });
-      }
-      // 结构化信号已经能说清「在干什么」时就不截屏了——OCR 那一路更慢、中文也更差。
-      if (!preview && !antiProc && needL3(cfg, sys, signals)) {
-        const everyMin = Math.max(1, Number(cfg.perception.l3.everyMin) || 30);
-        const lastAt = Number(st.perception?.lastL3At) || 0;
-        if (!lastAt || now - lastAt >= everyMin * 60000) {
-          const o = await l3Screen(cfg);
-          st.perception ||= {};
-          st.perception.lastL3At = now;
-          screen = o.ok
-            ? { ok: true, chars: Number(o.chars) || 0, ms: o.ms ?? null, hints: screenFacts(screenHints(o.text || '')) }
-            : { ok: false, reason: o.reason || 'L3_FAIL' };
-        } else {
-          screen = { ok: false, reason: 'L3_TOO_SOON' };
-        }
-      }
-      if (activity) ctx.activity = activity;
-      if (screen) ctx.screen = screen;
-      if (signals) ctx.signals = signals;
+      const prepared = await prepareTickContext({
+        cfg, now, st, ch, sys, tz, channel, d, characterRest, triggers, phoneOn, busy,
+        preview, activityNow, gen, llmReady,
+      });
+      const { rejectedTopics } = prepared;
+      ({ ctx, activity, screen, signals, memory, phone } = prepared);
       persona = loadPersona({ cfg });
-      const offers = topicCandidates(ctx, cfg, now, st,
-        (slot) => rejectedTopics.push({ slot, reason: 'TOPIC_REPEATED' }), topicMisses);
-      let compare = d.track === 'proactive' && cfg.rules?.judge?.enabled === true;
       const gapFor = (item) => checkTierGap({
         cfg, now,
         tier: tierOfSlot(item.slot),
         lastByTier: lastSendByTier, lastSendTs, extraMin: extraGapMin,
         triggered: triggers.fired.length > 0,
       });
-      for (const item of offers) {
-        const responding = item.slot === 'reply' || item.slot === 'forward';
-        if (responding) compare = false;
-        const gap = gapFor(item);
-        if (!gap.ok) {
-          rejectedTopics.push({ slot: item.slot, reason: 'GAP_TOO_SHORT' });
-          d.gap ??= gap;
-          // 回复必须先过本档限制。
-          if (responding || d.track === 'reply') break;
-          continue;
-        }
-        candidates.push(item);
-        if (!compare || candidates.length === 3) break;
-      }
-      topic = candidates[0] || null;
-      if (!topic && d.track === 'proactive' && cfg.dryRun === false && cfg.send?.enabled === true &&
-          ch.list?.some((c) => c.channel === channel && c.ok && c.lastUserTs > 0)) {
-        const project = projectQuestion(cfg, st);
-        if (project && topicPreferenceMode(st, project, now) === 'mute_less') topicMisses.set(project.slot, 'preference_muted');
-        else if (project && gapFor(project).ok) topic = project;
-      }
-      // —— 哪来哪回：只有 QQ 这一条发送路。她在抖音/主会话说的话只当信号，
-      //    「回她」的由头不能拿到 QQ 上发——她会以为我在答非所问。
-      //    通道为空的旧记录照常放行（见 topics.answerableOn）。
-      if (topic && !answerableOn(topic.slot, ctx?.her?.lastChannel, channel)) {
-        d.channel = { slot: topic.slot, from: ctx?.her?.lastChannel || '' };
-        d.decision = 'skip';
-        d.reason = 'REPLY_ON_OTHER_CHANNEL';
-        topic = null;
-      }
-      // 普通闲聊使用自己的设置和额度。只有主动轨道可以把它加入候选。
-      let casual = null;
-      let casualMeta = null;
-      if (cfg.rules?.chitchat?.enabled !== true) topicMisses.set('chitchat', 'disabled');
-      if (cfg.rules?.chitchat?.enabled === true && d.track === 'proactive' && d.decision === 'send' && (!topic || (compare && !['projectCheckIn', 'examSoon'].includes(topic.slot)))) {
-        // 睡着时段先用鱼鱼邮件推（7 天中位数，不够 3 天退回 23:00–07:00），一天只推一次。
-        const rest = restFor({ cfg, now, tz, st });
-        const g = chitchatGate({ cfg, now, st, ctx, tz, rest });
-        if (g.ok) {
-          // 阶段 2：起点。记忆池 + 角色自身人设日常池（最近 3 次用过的跳过），挑不到就只用「最近聊到哪」。
-          const pk = pickSeed({ cfg, persona, now, st, tz });
-          const seed = pk.seed;
-          const bareLeft = bareRemainingToday(st, now, tz, cfg);
-          casual = chitchatTopic(cfg, {
-            allowBare: bareLeft > 0,
-            bareLeft,
-            seed: seed?.text || '',
-            seedId: seed?.id || '',
-            seedKind: seed?.kind || '',
-            seedEntities: Array.isArray(seed?.entities) ? seed.entities : [],
-            conversation: conversationLine(ctx),
-          });
-          st.chitchat = g.state;
-          casualMeta = {
-            produced: true,
-            seed: seed ? { kind: seed.kind, day: seed.day, id: seed.id } : null,
-            seedWhy: pk.why,
-            rest: { from: rest.from, startMin: rest.startMin, endMin: rest.endMin },
-          };
-        } else if (!g.silent) {
-          d.chitchat = { reason: g.reason, why: g.why };
-          topicMisses.set('chitchat', CHITCHAT_MISSES[g.reason] || 'no_data');
-        }
-      }
-      if (casual && topicPreferenceMode(st, casual, now) === 'mute_less') {
-        topicMisses.set(casual.slot, 'preference_muted');
-        casual = null;
-      }
-      if (casual) {
-        const gap = gapFor(casual);
-        if (gap.ok) {
-          candidates.push(casual);
-          topic ||= casual;
-        } else {
-          rejectedTopics.push({ slot: casual.slot, reason: 'GAP_TOO_SHORT' });
-          d.gap ??= gap;
-        }
-      }
-      if (topic && topic.slot !== 'chitchat' && cfg.rules?.chitchat?.enabled === true) {
-        d.chitchat = chitchatYield(topic.slot);
-      }
-      if (topic?.slot === 'chitchat') d.chitchat = casualMeta;
+      const selection = selectCandidates({
+        ctx, cfg, now, st, d, ch, channel, tz, persona, gapFor, topicMisses, rejectedTopics,
+      });
+      const { compare, casualMeta } = selection;
+      ({ topic, candidates } = selection);
       // —— 防重复（第一道）：reply/forward 的前提是「她那条还没人应」。
       //    但那是这一拍**开头**读到的快照；插件可能在这几秒里已经回过了
       //    （driver 是「生成 → sendQQ → 写 qq-history」，history 那步失败还只是静默 catch）。
@@ -708,121 +444,10 @@ export async function tick({
           d.tier = gap.tier;
           d.gap = gap;
         }
-        const moodEligible = moodFor(topic);
-        const { explored, portrait } = moodEligible ? mood : {};
-        const mediaShare = topic?.slot === 'share' ? topic.evidence?.source : null;
-        // 画像心情（已由情绪插件脱敏）与探索原话（需过 toneOf 去术语）分开传，避免 Lv1 等被误删
-        const toneCtx = (explored?.text || portrait)
-          ? {
-              ...ctx,
-              ...(explored?.text ? { explorationMood: explored } : {}),
-              ...(portrait ? { portraitMood: portrait } : {}),
-            }
-          : ctx;
-        // judge 说「说」→ 用它写好的草稿，只过 clean + guard；说不了或不发就退规则链。
-        const proposalDraft = topic?.evidence?.actionRetry && verdict?.ok && verdict.say
-          ? composeDraft({ ctx, draft: verdict.draft, cfg, topic }) : null;
-        content =
-          topic?.evidence?.actionRetry
-            ? proposalDraft?.ok ? proposalDraft : composeDraft({ ctx, draft: RETRY_QUESTION, cfg, topic })
-            : topic?.slot === 'projectCheckIn'
-            ? await writeProjectQuestion({ ctx, cfg, topic, persona, generate: gen })
-            : verdict?.ok && verdict.say === true
-            ? composeDraft({ ctx, draft: verdict.draft, cfg, topic })
-            : await compose({ ctx: d.track === 'proactive' ? { ...toneCtx, signals: null, screen: null } : ctx, topic, persona, cfg, now, st, generate: gen, llmReady });
-        if (topic && content.violations?.some((v) => v.code === 'FALSE_ATTRIBUTION') && verdict?.ok && verdict.say) {
-          content = await compose({ ctx, topic, persona, cfg, now, st, generate: gen, llmReady });
-        }
-        if (moodEligible && !topic?.evidence?.actionRetry && verdict?.ok && verdict.say === true) {
-          content = await styleApprovedDraft({ draft: content, ctx: toneCtx, persona, generate: gen, timing: cfg.exploration,
-            validate: (draft) => composeDraft({ ctx, draft, cfg, topic }) });
-        }
-        if (content.ok && topic?.slot === 'chitchat' && typeof gen === 'function') {
-          const recentTexts = recentChitchatTexts(st, 3, { now });
-          const reviewOpts = {
-            recentTexts,
-            persona,
-            cfg,
-            generate: gen,
-            validate: (draft) => composeDraft({ ctx, draft, cfg, topic }),
-            maxChars: topic?.evidence?.maxChars || 40,
-            allowBare: topic?.evidence?.allowBare === true,
-            bareLeft: Number(topic?.evidence?.bareLeft) || 0,
-          };
-          const rev = await reviewChitchatDraft({ ...reviewOpts, draft: content });
-          d.chitchat = { ...(d.chitchat || {}), review: { action: rev.action, reason: rev.reason || '' } };
-          if (!rev.ok) {
-            // 撞套话时不让轻模型代笔改正文，而是带着退回原因打回给带完整人设的 compose 重写 1 次
-            const retryTopic = {
-              ...topic,
-              evidence: {
-                ...(topic.evidence || {}),
-                reviewRetryReason: rev.reason || '与近期随口话套话重复',
-                reviewRejectedDraft: content.text || '',
-              },
-            };
-            const retried = await compose({
-              ctx: d.track === 'proactive' ? { ...toneCtx, signals: null, screen: null } : ctx,
-              topic: retryTopic,
-              persona,
-              cfg,
-              now,
-              st,
-              generate: gen,
-              llmReady,
-            });
-            if (retried?.ok && retried.text && retried.text !== content.text) {
-              const rev2 = await reviewChitchatDraft({ ...reviewOpts, draft: retried });
-              d.chitchat.review = {
-                ...d.chitchat.review,
-                retried: true,
-                retryAction: rev2.action,
-                retryReason: rev2.reason || '',
-              };
-              if (rev2.ok) {
-                content = rev2.action === 'rewrite' && rev2.draft ? rev2.draft : retried;
-              } else {
-                content = { ok: false, source: retried.source, slot: 'chitchat', reason: 'CHITCHAT_REPEAT_SKIP', reviewReason: rev2.reason || rev.reason || '' };
-              }
-            } else {
-              d.chitchat.review = { ...d.chitchat.review, retried: true, retryAction: 'failed' };
-              content = { ok: false, source: content.source, slot: 'chitchat', reason: 'CHITCHAT_REPEAT_SKIP', reviewReason: rev.reason || '' };
-            }
-          } else if (rev.action === 'rewrite' && rev.draft) {
-            content = rev.draft;
-          }
-        }
-        if (!content.ok) {
-          d.decision = 'skip';
-          d.reason = content.reason || 'NO_CONTENT';
-        } else if (d.track === 'proactive' && topic?.slot !== 'projectCheckIn') {
-          const blocked = proactiveProjectBlock(content.text, ctx, now, cfg);
-          if (blocked) {
-            d.decision = 'skip';
-            d.reason = blocked;
-          }
-        }
-        if (d.decision === 'send' && topic?.evidence?.actionRetry) {
-          actionProposal = mediaShare ? prepareActionProposal({ peer, text: content.text, cfg,
-            source: mediaShare.url, roundAt: topic.evidence?.at }) : null;
-          if (!actionProposal) {
-            d.decision = 'skip';
-            d.reason = 'NO_CONTENT';
-          }
-        }
-        if (d.decision === 'send' && mediaShare && !actionProposal) {
-          const url = publicExplorationUrl(mediaShare.url);
-          const suppressLink = Boolean(
-            topic.evidence?.linkAlreadySent && !topic.evidence?.loginSite,
-          );
-          if (!url || /https?:\/\//i.test(content.text) ||
-              (topic.evidence?.loginSite && /密码|验证码|cookie|口令|账号/i.test(content.text))) {
-            d.decision = 'skip';
-            d.reason = 'GUARD_REJECTED';
-          } else if (!suppressLink) {
-            content.text += '\n' + url.href;
-          }
-        }
+        ({ content, actionProposal } = await draftTickMessage({
+          ctx, cfg, st, d, now, topic, persona, verdict, mood, moodEligible: moodFor(topic),
+          peer, gen, llmReady,
+        }));
       }
     }
   }
@@ -1040,205 +665,20 @@ export async function tick({
   }
 
   const antiHitForLog = Boolean(anticheatRunning(sys, cfg));
-  const record = {
-    ts: now,
-    tsLocal: hhmm(now, tz),
-    idle_sec: idleSec,
-    presence: presenceOf(idleSec, cfg),
-    fg_title: antiHitForLog ? '' : (sys.fg_title || ''),
-    audio_peak: antiHitForLog ? null : (typeof sys.audio_peak === 'number' ? sys.audio_peak : null),
-    in_quiet: quiet,
-    in_busy: busy,
-    last_user_ago_sec: agoSec(now, ch.lastUserTs),
-    last_user_channel: d.lastUserChannel,
-    last_send_ago_min: lastSendTs ? Math.round((now - lastSendTs) / 60000) : null,
-    gap_tier: d.tier || null,
-    gap: d.gap || null,
-    ...(candidates.length ? { candidateSlots: candidates.map((item) => item.slot) } : {}),
-    ...(d.rejectedTopics?.length ? { rejectedTopics: d.rejectedTopics } : {}),
-    presence_signal: Boolean(d.presenceSignal),
-    today_sent_real: Number(st.real.todaySent) || 0,
-    today_sent_sim: Number(st.sim.todaySent) || 0,
-    track: d.track,
-    decision: d.decision,
-    channel: d.channel || null,
-    reason: d.reason,
-    reason_text: REASONS[d.reason] || '',
-    ...(d.reason === 'NO_TOPIC' || d.reason === 'CHITCHAT_JUDGE_NO'
-      ? { topicMisses: [...topicMisses].map(([slot, reason]) => ({ slot, reason })) } : {}),
-    ...(phone ? { phone } : {}),
-    dry_run: useSim,
-    delivery,
-    content_ok: Boolean(content?.ok),
-    activity: activity
-      ? { kind: activity.kind, speaking: activity.speaking, fg: activity.fgTitle, fg_name: activity.fgName }
-      : null,
-    screen,
-    signals: signals ? { ok: signals.ok, reason: signals.reason, window: signals.window?.kind, tab: signals.tab?.site || null } : null,
-    memory: memory ? { ok: memory.ok, reason: memory.reason, n: memory.items.length, files: memory.files } : null,
-    locked: ['lockapp', 'logonui'].includes(String(sys.fg_name || '').toLowerCase()),
-    channels: Object.fromEntries(
-      ch.list.map((c) => [c.channel, c.state ? c.state : c.ok ? 'ok' : c.reason || 'fail'])
-    ),
-    douyin: (() => {
-      const c = ch.list.find((x) => x.channel === 'douyin');
-      if (!c) return null;
-      return {
-        state: c.state ? c.state : c.ok ? 'ok' : c.reason,
-        plugin_version: c.plugin?.version || null,
-        data_age_sec: c.ok && c.state?.lastCheckAt ? agoSec(now, c.state.lastCheckAt) : null,
-      };
-    })(),
-    backfill: backfill || undefined,
-    mail,
-    video: ctx?.forward
-      ? {
-          ok: ctx.forward.ok,
-          source: ctx.forward.source,
-          reason: ctx.forward.reason,
-          visionReason: ctx.forward.visionReason,
-        }
-      : undefined,
-    // 内容：由头 + 写出来的句子。dryRun 时把全文记下来，方便回看口吻
-    topic: topic
-      ? { slot: topic.slot, label: topic.label, why: topic.why, evidence: topic.evidence }
-      : null,
-    // 阶段 2：这一拍模型自己怎么判的（judge 关着 / 没走到这一步时是 null）
-    judge: verdict
-      ? {
-          say: verdict.ok ? verdict.say : null,
-          fallback: st.judge?.fallback ?? false,
-          reason: verdict.ok ? '' : verdict.reason || '',
-          note: verdict.ok ? '' : String(verdict.note || ''),
-          why: verdict.why || '',
-          angle: verdict.angle || '',
-          slot: verdict.slot || st.judge?.slot || null,
-          ms: verdict.ms ?? null,
-        }
-      : null,
-    // 阶段 4：预演结果（没采样/关着时是 undefined）
-    shadow: d.shadow || undefined,
-    // 随口话这一拍的去向（没开/没走到时是 undefined）：产没产、种子从哪来、被哪个码拦下
-    chitchat: d.chitchat || undefined,
-    // 阶段 3：这一拍有没有自然事件（关着时恒为 null）；gap_bypassed = 事件有没有真的让间隔让路
-    trigger: triggers.fired.length
-      ? {
-          kinds: triggers.fired.map((t) => t.kind),
-          labels: triggers.fired.map((t) => t.label),
-          gap_bypassed: Boolean(d.triggered) && cfg.rules?.naturalTriggers?.takeGap === true,
-        }
-      : null,
-    content: content
-      ? {
-          ok: content.ok,
-          source: content.source || null,
-          slot: content.slot || null,
-          chars: content.text ? content.text.length : 0,
-          text: content.text || '',
-          reason: content.reason || null,
-          violations: content.violations?.map((v) => v.code) || undefined,
-          note: content.note || undefined,
-          meta: content.meta || undefined,
-        }
-      : null,
-    persona: persona
-      ? { kind: persona.kind, chars: persona.chars, sources: persona.sources.map((x) => x.kind) }
-      : null,
-    ctx: ctx
-      ? {
-          her_ago_min: ctx.her.lastAgoSec == null ? null : Math.round(ctx.her.lastAgoSec / 60),
-          me_ago_min: ctx.me.lastAgoSec == null ? null : Math.round(ctx.me.lastAgoSec / 60),
-          fish_ok: ctx.fish.ok,
-          fish_age_min: ctx.fish.ageMin ?? null,
-          self_ok: Boolean(ctx.self),
-          dialogue: ctx.recent.length,
-        }
-      : null,
-    probe_ok: Boolean(sys.ok),
-    receptivity: receptivity || null,
-    pc: st.pc
-      ? {
-          activeSince: st.pc.activeSince || null,
-          awayMs: st.pc.awaySince ? now - st.pc.awaySince : null,
-          lastReturnAt: st.pc.lastReturnAt || null,
-          lastAwayMs: st.pc.lastAwayMs || null,
-          event: pcEvent,
-        }
-      : null,
-  };
+  const record = buildTickRecord({
+    now, tz, cfg, sys, antiHitForLog, idleSec, quiet, busy, ch, d, lastSendTs,
+    candidates, st, topicMisses, phone, useSim, delivery, content, activity, screen,
+    signals, memory, backfill, mail, ctx, topic, verdict, triggers, persona,
+    receptivity, pcEvent,
+  });
 
   // 影子/真实计数只在「真的判到 SEND 且内容写出来了」时推进
   // （DRY_RUN 也推进 sim，否则限流永远测不出来；没内容不算一次，否则配额被空转吃光）
   if (!preview && d.decision === 'send') {
-    if (!useSim) {
-      st.content ||= {};
-      if (topic?.slot === 'sleep') st.content.lastSleepFor = topic.evidence?.day || healthDay(now, cfg.timezone);
-      if (topic?.slot === 'stress') {
-        // 计数按健康日（默认 7 点起算）清零，跟睡眠同一套「一天」的定义
-        const sday = topic.evidence?.day || healthDay(now, cfg.timezone);
-        const same = st.content.stressDay === sday;
-        st.content.stressDay = sday;
-        st.content.stressCount = (same ? Number(st.content.stressCount) || 0 : 0) + 1;
-        st.content.lastStressAt = now;
-        st.content.lastStressValue = Number(topic.evidence?.stress) || 0;
-      }
-      if (['steps', 'screen', 'longSit'].includes(topic?.slot)) st.content.lastWellnessAt = now;
-      if (topic?.slot === 'screen') st.content.lastScreenFor = `${ctx?.fish?.date || ''}:${day}`;
-      if (topic?.slot === 'steps') st.content.lastStepsFor = topic.evidence?.day || healthDay(now, cfg.timezone);
-      if (topic?.slot === 'lateUp') st.content.lastLateUpFor = topic.evidence?.nightKey || dayKey(now, tz);
-      if (topic?.slot === 'characterRest') {
-        if (topic.evidence?.kind === 'bed') st.content.lastCharacterBedFor = topic.evidence.key;
-        if (topic.evidence?.kind === 'wake') st.content.lastCharacterWakeFor = topic.evidence.key;
-      }
-      if (topic?.slot === 'longSit') st.content.lastLongSitFor = topic.evidence?.day || dayKey(now, tz);
-      if (topic?.slot === 'backHome') {
-        st.content.lastBackAt = topic.evidence?.returnAt || now;
-        st.content.lastBackSendAt = now;
-      }
-      if (topic?.slot === 'share') {
-        st.content.lastShareAt = now;
-        const shareHead = String(ctx?.self?.line || '').slice(0, 80);
-        st.content.lastShareLine = shareHead;
-        if (shareHead) {
-          st.content.recentShareLines = [...new Set([...(st.content.recentShareLines || []), shareHead])].slice(-24);
-        }
-        if (ctx?.self?.section && !topic.evidence?.actionRetry && !topic.evidence?.loginSite) {
-          st.content.recentShareTopics = [
-            ...(st.content.recentShareTopics || []).filter((x) => x?.topic && x.topic !== ctx.self.section),
-            { topic: ctx.self.section, at: now },
-          ].slice(-16);
-        }
-        if (delivery?.ok && actionProposal) st.content.lastRetryProposalAt = topic.evidence?.at;
-        if (delivery?.ok && topic.evidence?.discoveryId) {
-          st.content.sharedExplorationIds = [...new Set([
-            ...(st.content.sharedExplorationIds || []), topic.evidence.discoveryId,
-          ])].slice(-50);
-        }
-        if (delivery?.ok && topic.evidence?.source?.url && !topic.evidence?.linkAlreadySent && !topic.evidence?.loginSite && ctx?.self?.section) {
-          st.content.sharedLinkTopics = [...new Set([
-            ...(st.content.sharedLinkTopics || []), ctx.self.section,
-          ])].slice(-40);
-        }
-        if (delivery?.ok && topic.evidence?.loginSite) {
-          st.content.explorationLoginNotices = [...new Set([
-            ...(st.content.explorationLoginNotices || []), topic.evidence.loginSite,
-          ])].slice(-50);
-        }
-      }
-      if (content?.ok && content.text) {
-        const prev = Array.isArray(st.content.recentSends) ? st.content.recentSends : [];
-        st.content.recentSends = [...prev, String(content.text).slice(0, 90)].slice(-6);
-        const prevSlots = Array.isArray(st.content.recentSlots) ? st.content.recentSlots : [];
-        st.content.recentSlots = [...prevSlots, topic?.slot || null].slice(-6);
-      }
-    }
-    bucket.todaySent = todaySent + 1;
-    bucket.lastSendAt = now;
-    // 阶段 1.1：同档时间戳要一直维护——开关一开就立刻有据可依，不用空跑一天
-    const sentTier = d.tier || (topic ? tierOfSlot(topic.slot) : null);
-    if (sentTier) bucket.lastSendByTier = { ...(bucket.lastSendByTier || {}), [sentTier]: now };
-    bucket.lastTrack = d.track;
-    if (topic?.slot !== 'projectCheckIn') st.pending = { at: now, track: d.track, dryRun: useSim };
+    recordSendState({
+      st, cfg, topic, now, ctx, day, tz, delivery, actionProposal, content, bucket,
+      todaySent, d, useSim,
+    });
   }
 
   if (persist && !preview) {
