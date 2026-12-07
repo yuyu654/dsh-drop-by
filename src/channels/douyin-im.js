@@ -139,14 +139,14 @@ export async function readDouyinIm(cfg, signal) {
 
 let sends = Promise.resolve();
 
-export function sendDouyinText({ cfg, peer = douyinPeer(cfg), text, source = 'companion', expectedRequestId, getConfig = loadConfig, canDispatch }) {
+export function sendDouyinText({ cfg, peer = douyinPeer(cfg), text, source = 'companion', dryRun = false, expectedRequestId, getConfig = loadConfig, canDispatch }) {
   const job = sends.then(async () => {
     const current = getConfig();
     if (!douyinPrimary(current) || douyinPeer(current) !== peer || current.enabled === false ||
         !readChatData('external-chat').sessionId || !peer || current.channels.douyin.send === false) {
       return { ok: false, attempted: false, parts: 0, error: '抖音不是当前可发的主通道' };
     }
-    if (current.dryRun !== false) return { ok: true, dryRun: true };
+    if (dryRun || current.dryRun !== false) return { ok: true, dryRun: true };
     if (current.send?.enabled !== true) return { ok: false, attempted: false, parts: 0, error: '发送总开关已关' };
     if (!originalWatcherDisabled()) return { ok: false, attempted: false, parts: 0, error: '请关闭抖音原聊天盯梢' };
     const scripts = douyinInstallation();
