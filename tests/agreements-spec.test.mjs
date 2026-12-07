@@ -245,3 +245,28 @@ test('规格6：连续远期明确提醒均走即时抽取不排慢队列，且�
   assert.equal(r2?.explicit, true);
   assert.equal(r3?.explicit, true);
 });
+
+test('模糊托付只问一次，同一会话补充具体时间后才生成提醒', async () => {
+  const { takeTimeQuestion } = await import('../src/chat/agreements.js');
+  writeChatData('agreements', { items: [] });
+  const at = abs('2026-12-07T10:00:00');
+  const source = { peer: 'clarification', channel: 'internal' };
+  const text = '一会儿提醒我拿快递';
+  const input = { cfg, ...source, at, now: at, text };
+  const [waiting] = await observeAgreement({ ...input, generate: mockExtract('拿快递', '一会儿', text, { kind: 'fuzzy', explicit: true }) });
+  assert.equal(waiting.status, 'awaiting_time');
+  assert.equal(listAgreements(cfg, at).length, 0);
+  assert.equal(dueAgreement(cfg, at + 600000, source), null);
+  assert.equal(followUpAgreementCandidate(cfg, at + 600000, source), null);
+  assert.equal(await takeTimeQuestion(input, at), '拿快递');
+  assert.equal(await takeTimeQuestion(input, at), '');
+  const answer = '十分钟后吧';
+  const generate = mockExtract('拿快递', '十分钟后', answer, { kind: 'exact', offsetMin: 10, clarifyId: waiting.id });
+  const reply = { ...input, at: at + 2000, now: at + 2000, text: answer, generate };
+  assert.deepEqual(await observeAgreement({ ...reply, peer: 'other' }), []);
+  const [saved] = await observeAgreement(reply);
+  assert.equal(saved.title, '拿快递');
+  assert.equal(saved.explicit, true);
+  assert.equal(saved.dueAt, reply.at + 600000);
+  assert.deepEqual(listActiveAgreements(cfg, reply.at).map(item => item.id), [saved.id]);
+});

@@ -1,5 +1,5 @@
 import { configView } from './http-config-view.js';
-import { loadConfig, saveConfig } from './config.js';
+import { loadSettingsConfig, saveConfig } from './config.js';
 import {
   applyChange,
   saveSecret,
@@ -33,14 +33,14 @@ export async function saveFromBody(req, {
   }
   if (!body || typeof body.path !== 'string' || !body.path) return { ok: false, error: '缺 path' };
 
-  const initialCfg = loadConfig();
+  const initialCfg = loadSettingsConfig();
   const r = applyChange(initialCfg, body.path, body.value);
   if (!r.ok) return r;
   // 凭据类（IMAP 授权码）不进 config.json，单独落 credentials.json，且读了也不回显
   if (r.secret) {
     const s = saveSecret(r.path, r.value);
     if (!s.ok) return { ok: false, error: s.error };
-    const secCfg = loadConfig();
+    const secCfg = loadSettingsConfig();
     return {
       ok: true,
       path: r.path,
@@ -52,9 +52,6 @@ export async function saveFromBody(req, {
     };
   }
   const notes = [];
-  if (r.path === 'exploration.builtinFeeds' || r.path === 'exploration.rssUrls') {
-    syncBuiltinExploreFeeds(() => r.cfg);
-  }
   if (r.path === 'channels.primary') {
     try {
       const from = initialCfg.channels.primary;
@@ -64,7 +61,7 @@ export async function saveFromBody(req, {
         const dyPeer = douyinPeer(initialCfg);
         const result = await changePrimaryChannel({ from, to: r.value, cfg: r.cfg, call,
           save() {
-            const latest = loadConfig();
+            const latest = loadSettingsConfig();
             if (latest.channels.primary !== from ||
                 String(latest.channels.qq.peerId || '').trim() !== qqPeer || douyinPeer(latest) !== dyPeer) {
               throw new Error('切换期间主通道或联系人已变更，请重试');
@@ -89,7 +86,7 @@ export async function saveFromBody(req, {
         });
         notes.push(...(result.notes || []));
         if (r.value === 'douyin') {
-          douyin.start(pollDelayMs(loadConfig().channels.douyin));
+          douyin.start(pollDelayMs(loadSettingsConfig().channels.douyin));
           if (result.restartRequired) notes.push('请重启 DSH，完成抖音私信接管。');
         } else if (r.value === 'internal') {
           const sid = sharedSessionId();
@@ -108,6 +105,9 @@ export async function saveFromBody(req, {
   }
   try {
     if (r.path !== 'channels.primary') saveConfig(r.cfg);
+    if (r.path === 'exploration.builtinFeeds' || r.path === 'exploration.rssUrls') {
+      syncBuiltinExploreFeeds(() => r.cfg);
+    }
     if (['exploration.nextTopic', 'exploration.interest', 'exploration.workSources'].includes(r.path)) setExplorationTopicIssue(null);
     if (r.path === 'enabled' && r.value === false) stopExploration();
     if (r.path === 'exploration.auto') stopDisabledAutoExploration(r.cfg);
@@ -133,7 +133,7 @@ export async function saveFromBody(req, {
     rescheduleIfIdle();
   }
   compactChatTools.sync();
-  const latestCfg = loadConfig();
+  const latestCfg = loadSettingsConfig();
   return {
     ok: true,
     path: r.path,

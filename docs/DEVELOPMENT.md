@@ -14,7 +14,7 @@
 | 自主探索选题、作品查错站、长目录翻章、无头黑屏或登录后续读 | [plugin.js](../src/plugin.js) `runExploration` → [exploration-target.js](../src/explore/exploration-target.js) `resolveExplorationTarget` → [explore.js](../src/explore/explore.js) `exploreRound` → [explore-media.js](../src/explore/explore-media.js) `collectWork`；浏览器无头防风控/画布等待/长目录截窗（`selectRelevantLinks`、`find_link`、`click_text`）见 [explore-browser.js](../src/explore/explore-browser.js)、[exploration-work-page.js](../src/explore/exploration-work-page.js)、`qq-command.js` 的 `latestLoginContext` | `exploration-target`、`exploration-work-page`、`explore-media`、`explore-light-plugin`、`background-task-stop` |
 | 自主探索卡住、中止、超时或旧结果覆盖新结果 | `plugin.js` 的 `stopExploration` 和 `runExploration`、[exploration-abort.js](../src/explore/exploration-abort.js) `abortable`、`action-proposal.js` 的 `tryStopExplorationCommand`，再沿信号找实际执行器 | `exploration-controls`、`exploration-work-page`、`explore-offpeak-topic` |
 | 模型切换、宿主流式生成、视频只认识标题 | [hostllm.js](../src/decision/hostllm.js) `makeHostLlm`、`resolveBoundSessionModel`、`observeVideo`，[video-host.js](../src/perception/video-host.js) `watchVideo` → [videosum.js](../src/perception/videosum.js) `summarizeVideo` | `hostllm`、`videosum` |
-| 设置保存后不生效、旧配置升级、套餐覆盖 | [config.js](../src/settings/config.js) `loadConfig` → [settings.js](../src/settings/settings.js) `SCHEMA`、`applyChange` → `plugin.js` 的 `saveFromBody`；套餐规则见 [presets.js](../src/settings/presets.js)，控件和请求见 [client.js](../src/client.js) | `settings-api`、`settings-units`、`settings-groups`、`presets` |
+| 设置保存后不生效、旧配置升级、套餐覆盖 | [config.js](../src/settings/config.js) `loadConfig` → [settings.js](../src/settings/settings.js) `SCHEMA`、`applyChange` → [http-save.js](../src/settings/http-save.js) 的 `saveFromBody`；套餐规则见 [presets.js](../src/settings/presets.js)，控件和请求见 [client.js](../src/client.js) | `settings-api`、`settings-units`、`settings-groups`、`presets` |
 | 看不到手机状态、电脑活动或全屏游戏避让异常 | [channels/index.js](../src/channels/index.js) `readChannels`、[probe.js](../src/perception/probe.js) `probe`、`anticheatRunning`、[fullscreen-guard.js](../src/perception/fullscreen-guard.js) `isFullscreenBlocked`、`redeployFullscreenHelper`、`disposeFullscreenGuard`、[fishmail.js](../src/perception/fishmail.js)、[fishparse.js](../src/perception/fishparse.js)、[tools/](../tools/) | `anticheat`、`fullscreen-guard`、`fishmail`、`fish-parse` |
 | 接住率、约定提醒、探索记忆或共享记忆 | [feedback.js](../src/decision/feedback.js) `settle`、[receptivity.js](../src/decision/receptivity.js)、[report.js](../src/decision/report.js)、[agreements.js](../src/chat/agreements.js)、[exploration-memory.js](../src/explore/exploration-memory.js)、[memorysource.js](../src/decision/memorysource.js) | `receptivity`、`guard-and-agreements`、`exploration-memory`、`settings-memory` |
 
@@ -87,3 +87,15 @@ node --test tests/*.test.mjs
 ```
 
 涉及接口、会话或异步生命周期时，沿真实入口走到最终状态。可参照 [exploration-controls.test.mjs](../tests/exploration-controls.test.mjs) 用最小宿主服务驱动 `apply()`，校验 HTTP 响应、取消信号和磁盘状态。线上行为仍要核对部署、当时的配置、日志和安装后的宿主接线。
+
+
+### v0.2.0 维护入口
+
+| 要调整的行为 | 源码入口 |
+|---|---|
+| 提醒抽取、去重、到期和聊天内查询 | [agreements.js](../src/chat/agreements.js) 保留原有导出。收信排队见 [agreement-intake.js](../src/chat/agreement-intake.js)，模型结果校验见 [agreement-extraction.js](../src/chat/agreement-extraction.js)，状态变更见 [agreement-lifecycle.js](../src/chat/agreement-lifecycle.js)，查询和取消见 [agreement-commands.js](../src/chat/agreement-commands.js)。 |
+| 主动消息是否还能发，以及实际发送后的记账 | [tick-delivery.js](../src/decision/tick-delivery.js) 在发送前复查通道、用户偏好和重复回复。转发视频的预览和读取见 [forwarded-video.js](../src/decision/forwarded-video.js)。 |
+| 宿主状态页与内部会话 | [plugin-snapshot.js](../src/host/plugin-snapshot.js) 生成状态快照。[internal-events.js](../src/channels/internal-events.js) 识别宿主注入内容、提取聊天正文。 |
+| 浏览器阅读与视频感知 | [browser-sources.js](../src/explore/browser-sources.js) 合并分页正文和摘要。[exploration-state.js](../src/explore/exploration-state.js) 维护探索状态。视频配置、缓存、本地服务分别见 [video-config.js](../src/perception/video-config.js)、[video-cache.js](../src/perception/video-cache.js)、[video-services.js](../src/perception/video-services.js)。 |
+| 配置与状态文件读写 | [json-file.js](../src/settings/json-file.js) 处理 JSON 对象校验与原子替换。用户设置入口通过 [config-store.js](../src/settings/config-store.js) 报告损坏文件；状态锁由 [state-store.js](../src/settings/state-store.js) 管理。 |
+| 命令行发送 | [messaging.js](../src/cli/messaging.js) 处理演练开关、立即发送与通道测试。 |

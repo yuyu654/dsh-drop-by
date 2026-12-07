@@ -21,7 +21,7 @@ import { consumeCompanionQqOutbound } from './send.js';
 import { recentTurns } from './outbound.js';
 import { REPLY_PACING_RULE, detectWindDownSignals, isExpectedAckForPrompt, isExplicitClose, isMinimalReply } from './chat-rhythm.js';
 import { brushoffMoodEnabled, evaluateBrushoffTurnWithLlm } from './brushoff-mood.js';
-import { agreementIntakeLane, handleAgreementChatCommandWithLlm, hasRecordedAgreement, hasRecordedReminder, isAgreementReminderRequest, observeAgreement } from './agreements.js';
+import { agreementIntakeLane, handleAgreementChatCommandWithLlm, hasRecordedAgreement, hasRecordedReminder, takeTimeQuestion, observeAgreement } from './agreements.js';
 import { requestsRoleplay } from './roleplay-followup.js';
 import { formatOngoingEventsContext } from './ongoing-events.js';
 import { resolveQqBoundSessionId, stageSystemReplyContext } from '../host/reply-context-channel.js';
@@ -379,9 +379,14 @@ export async function buildReplyContext(ctx, input) {
     ) {
       for (const entry of reminderEntries) {
         if (typeof entry?.text !== 'string') continue;
+        const source = { cfg, text: entry.text, at: entry.at, peer, channel: activeChatChannel(cfg) };
+        const question = await takeTimeQuestion(source);
+        if (question) {
+          agreementHint = '【提醒时间待确认】用户托付了「' + question + '」。这次只自然问一句“大概几点提醒你呀？”，不要猜时间或设定时器。';
+          break;
+        }
         if (
-          isAgreementReminderRequest(entry.text, entry.at, cfg) &&
-          await hasRecordedReminder({ cfg, text: entry.text, at: entry.at, peer, channel: activeChatChannel(cfg) })
+          await hasRecordedReminder(source)
         ) {
           agreementHint = '【约定小本本已接管】用户正在定一次性提醒，后台「约定小本本」已自动记录并负责到点提醒；按人设自然口头答应即可，不要再额外创建一次性 DSH 定时器/定时任务（用户明确要求周期性重复任务时除外）。';
           break;

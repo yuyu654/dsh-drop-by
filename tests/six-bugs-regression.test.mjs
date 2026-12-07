@@ -136,6 +136,7 @@ test('Bug 5：小算盘课表判断支持自定义节次、单双周与 courseKe
 
 test('Bug 6：engine.js 普通主动发送成功时将 channel 写回 d.channel 以落入决策日志', () => {
   const src = fs.readFileSync(path.join(process.cwd(), 'src', 'decision', 'engine.js'), 'utf8');
-  assert.match(src, /if \(delivered\)\s*\{\s*d\.channel = channel;/);
+  const delivery = fs.readFileSync(path.join(process.cwd(), 'src', 'decision', 'tick-delivery.js'), 'utf8');
+  assert.match(delivery, /if \(delivered\)\s*\{\s*d\.channel = channel;/);
   assert.match(src, /const antiHitForLog = Boolean\(anticheatRunning\(sys, cfg\)\);/);
 });

@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { readJsonObject, writeJsonAtomic } from './json-file.js';
 import { DEFAULTS } from './config-defaults.js';
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -47,15 +48,22 @@ function merge(base, over) {
 }
 
 export function loadConfig() {
-  let raw = {};
-  let hasFile = false;
+  let raw;
   try {
-    raw = JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf8'));
-    hasFile = Boolean(raw && typeof raw === 'object' && Object.keys(raw).length > 0);
+    raw = readJsonObject(CONFIG_PATH);
   } catch {
-    raw = {};
+    return { ...normalizeConfig({}), enabled: false };
   }
-  const cfg = merge(DEFAULTS, raw);
+  return normalizeConfig(raw);
+}
+
+export function loadSettingsConfig() {
+  return normalizeConfig(readJsonObject(CONFIG_PATH));
+}
+
+function normalizeConfig(raw) {
+  const hasFile = Object.keys(raw).length > 0;
+  const cfg = merge(structuredClone(DEFAULTS), raw);
   const rawPrimary = raw?.channels?.primary;
   if (rawPrimary === 'internal' || rawPrimary === 'qq' || rawPrimary === 'douyin') {
     cfg.channels.primary = rawPrimary;
@@ -100,11 +108,9 @@ export function loadConfig() {
 }
 
 export function saveConfig(cfg) {
-  const dir = path.dirname(CONFIG_PATH);
-  fs.mkdirSync(dir, { recursive: true });
-  const tmp = `${CONFIG_PATH}.${process.pid}.${Date.now()}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(cfg, null, 2) + '\n', 'utf8');
-  fs.renameSync(tmp, CONFIG_PATH);
+  readJsonObject(CONFIG_PATH);
+  fs.mkdirSync(path.dirname(CONFIG_PATH), { recursive: true });
+  writeJsonAtomic(CONFIG_PATH, cfg);
 }
 
 /** 支持 "idle.awaySec" 这种路径读。 */

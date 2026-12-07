@@ -88,8 +88,8 @@ test('设置回显及容量生效，专用到点通道只为明确短时约定�
     id: 'fixture-' + index, title, dueAt: at + (index + 1) * 86_400_000, status: 'pending', peer: 'someone-else', channel: 'qq',
   })) });
   const short = { ...input, peer: 'schedule-qq', cfg: { ...cfg, agreements: { ...cfg.agreements, soonMin: 2 } } };
-  const quote = '等会儿提醒我下楼取餐';
-  await observeAgreement({ ...short, text: quote, generate: mock('下楼取餐', '等会儿', quote) });
+  const quote = '两分钟后提醒我下楼取餐';
+  await observeAgreement({ ...short, text: quote, generate: mock('下楼取餐', '两分钟后', quote) });
   let now = at + 120000;
   t.mock.method(Date, 'now', () => now);
   const base = { ...short.cfg, enabled: true, dryRun: false, quietHours: [], busyHours: [],
@@ -257,4 +257,59 @@ test('抖音只把新收的私信交给小本本，未等待会话回复也可�
   assert.equal(item.dueAt, now + 2 * 60_000);
   await poller.pollNow();
   assert.equal(calls, 1);
+});
+test('过去的分句不能冒充当前请求，后面的独立提醒仍能登记', async () => {
+  const past = '昨天下午三点提醒我交旧表';
+  const future = '明天早上八点提醒我交新表';
+  const text = past + '，' + future;
+  const rows = [
+    { index: 0, title: '交旧表', anchor: '下午三点', quote: past.slice(2) },
+    { index: 0, title: '交新表', anchor: '明天早上八点', quote: text },
+  ];
+  const saved = await observeAgreement({ ...input, peer: 'mixed-tenses', text,
+    generate: async () => ({ ok: true, text: JSON.stringify({ items: rows }) }) });
+  assert.deepEqual(saved.map(item => item.title), ['交新表']);
+  assert.equal(saved[0].dueAt, abs('2026-11-23T08:00'));
+
+  let calls = 0;
+  for (const prefix of ['如果昨天交了表，', '昨天同学说，', '昨天我说，', '昨天交了表，别']) {
+    await observeAgreement({ ...input, peer: 'mixed-blocked', text: prefix + future,
+      generate: async () => { calls++; } });
+  }
+  assert.equal(calls, 0);
+});
+
+test('并发观察共享抽取，失败后可重试，成功或有效空结果继续去重', async (t) => {
+  const { hasRecordedReminder } = await import('../src/chat/agreements.js');
+  t.mock.method(Date, 'now', () => at);
+  const text = '十分钟后提醒我交表';
+  const src = { ...input, text, peer: 'retry-once' };
+  let fail;
+  const first = observeAgreement({ ...src, generate: () => new Promise(resolve => { fail = resolve; }) });
+  let attempts = 0;
+  const retry = () => observeAgreement({ ...src, generate: () => {
+    attempts++;
+    return mock('交表', '十分钟后', text)();
+  } });
+  const second = retry();
+  const duplicate = retry();
+  const replyCheck = hasRecordedReminder(src);
+  fail({ ok: false });
+  const results = await Promise.all([first, second, duplicate, retry()]);
+  assert.equal(results.flat().length, 1);
+  assert.equal(await replyCheck, true);
+  assert.equal(attempts, 1);
+  assert.deepEqual(await retry(), []);
+  assert.equal(attempts, 1);
+
+  for (const bad of ['{', '{}']) {
+    const malformed = { ...src, peer: 'retry-malformed-' + bad };
+    await observeAgreement({ ...malformed, generate: async () => ({ ok: true, text: bad }) });
+    const [saved] = await observeAgreement({ ...malformed, generate: mock('交表', '十分钟后', text) });
+    assert.equal(saved.title, '交表');
+  }
+  const empty = { ...src, peer: 'nothing-to-record' };
+  await observeAgreement({ ...empty, generate: async () => ({ ok: true, text: '{"items":[]}' }) });
+  await observeAgreement({ ...empty, generate: async () => { attempts++; } });
+  assert.equal(attempts, 1);
 });

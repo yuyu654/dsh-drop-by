@@ -1,3 +1,4 @@
+import { createBrowserSources } from './browser-sources.js';
 import { isLoginPage } from './exploration-work-page.js';
 import { isPublicUrl, linkChapterNumber, selectRelevantLinks } from './browser-links.js';
 import { downloadImageBuffer, extractPageImageUrls } from './browser-images.js';
@@ -99,7 +100,7 @@ export async function runBrowserExploreLoop({
   const limit = Math.max(5, Math.min(80, Math.trunc(Number(maxSteps) || 40)));
   const deadline = Date.now() + Math.max(20_000, Number(timeoutMs) || 180_000);
   const trace = [];
-  const collected = [];
+  const sources = createBrowserSources(allowDocumentUrl);
   let tab = null;
   let currentView = null;
   let lastQuery = initialQuery;
@@ -120,25 +121,6 @@ export async function runBrowserExploreLoop({
     };
   };
 
-  const recordSource = (entry) => {
-    if (!entry?.url || (allowDocumentUrl && !allowDocumentUrl(entry.url))) return;
-    const idx = collected.findIndex((s) => s.url === entry.url);
-    if (idx >= 0) {
-      const prev = collected[idx];
-      if (entry.evidence === '网页画面') {
-        if (prev.evidence === '网页画面' && prev.content && entry.content && !prev.content.includes(entry.content.slice(0, 60))) {
-          collected[idx] = { ...entry, content: `${prev.content}\n${entry.content}`.slice(0, 6000) };
-        } else {
-          collected[idx] = entry;
-        }
-      } else if (entry.evidence === '网页正文' && prev.evidence === '搜索摘要') {
-        collected[idx] = entry;
-      }
-    } else {
-      collected.push(entry);
-    }
-  };
-
   try {
     if (initialQuery && typeof search === 'function') {
       calls.push('browser:search');
@@ -150,7 +132,7 @@ export async function runBrowserExploreLoop({
       }
       trace.push({ step: 0, action: 'search', query: initialQuery, results: initialHits.slice(0, 5).map((s, i) => ({ index: i, url: s.url, title: s.title, snippet: s.snippet })) });
       for (const h of initialHits.slice(0, 2)) {
-        recordSource({ url: h.url, title: h.title, evidence: '搜索摘要', content: h.snippet });
+        sources.record({ url: h.url, title: h.title, evidence: '搜索摘要', content: h.snippet });
       }
     }
 
@@ -197,18 +179,7 @@ export async function runBrowserExploreLoop({
       const reply = await generate({ prompt: stepPrompt, timeoutMs: 30_000, minOutputTokens: 1024, reasoningEffort: 'low', tag: 'explore-browser-step' });
       const cmd = reply?.ok ? parseStepJson(reply.text) : null;
       if (!cmd || !cmd.action || cmd.action === 'done') {
-        if (cmd?.summary && currentView?.url && (!allowDocumentUrl || currentView.text || currentView.sawImage)) {
-          const prev = collected.find((x) => x.url === currentView.url);
-          const merged = prev?.content
-            ? `${String(cmd.summary).trim()}\n${prev.content}`.slice(0, 6000)
-            : String(cmd.summary).slice(0, 2400);
-          recordSource({
-            url: currentView.url,
-            title: currentView.title || currentView.url,
-            evidence: currentView.sawImage || prev?.evidence === '网页画面' ? '网页画面' : '网页正文',
-            content: merged,
-          });
-        }
+        if (cmd?.summary) sources.summarize(currentView, cmd.summary);
         break;
       }
 
@@ -246,7 +217,7 @@ export async function runBrowserExploreLoop({
             lastLookKey = '';
             consecutiveBlankScrolls = 0;
             consecutiveUnreadVisualScrolls = 0;
-            if (view.text) recordSource({ url: view.url || pub.href, title: view.title || pub.href, evidence: '网页正文', content: view.text });
+            if (view.text) sources.record({ url: view.url || pub.href, title: view.title || pub.href, evidence: '网页正文', content: view.text });
             trace.push({ step, action: cmd.action, url: view.url || pub.href, title: view.title, textChars: view.text.length, linksCount: currentView.links.length, totalLinks: currentView.totalLinks || currentView.links.length });
             continue;
           }
@@ -259,7 +230,7 @@ export async function runBrowserExploreLoop({
           }
           if (page && (!allowDocumentUrl || allowDocumentUrl(page.url))) {
             currentView = { url: page.url || pub.href, title: page.title || pub.href, text: page.body || '', html: page.html || '', links: [], screenshot: null, sawImage: false };
-            if (page.body) recordSource({ url: currentView.url, title: currentView.title, evidence: '网页正文', content: page.body });
+            if (page.body) sources.record({ url: currentView.url, title: currentView.title, evidence: '网页正文', content: page.body });
             trace.push({ step, action: cmd.action, url: currentView.url, title: currentView.title, textChars: currentView.text.length, via: 'http-fallback' });
           } else {
             trace.push({ step, action: cmd.action, url: pub.href, error: '页面打开失败' });
@@ -319,7 +290,7 @@ export async function runBrowserExploreLoop({
             consecutiveBlankScrolls = 0;
             consecutiveUnreadVisualScrolls = 0;
           }
-          if (view.text) recordSource({ url: view.url, title: view.title || view.url, evidence: '网页正文', content: view.text });
+          if (view.text) sources.record({ url: view.url, title: view.title || view.url, evidence: '网页正文', content: view.text });
           trace.push({
             step,
             action: 'click_text',
@@ -386,11 +357,7 @@ export async function runBrowserExploreLoop({
             consecutiveUnreadVisualScrolls = (hasReadableVisual && isShortReaderText) ? consecutiveUnreadVisualScrolls + 1 : 0;
           }
           if (view.text) {
-            const prev = collected.find((x) => x.url === view.url);
-            const mergedText = prev?.content && !prev.content.includes(view.text.slice(0, 80))
-              ? `${prev.content}\n${view.text}`.slice(0, 3200)
-              : view.text;
-            recordSource({ url: view.url, title: view.title || view.url, evidence: '网页正文', content: mergedText });
+            sources.record({ url: view.url, title: view.title || view.url, evidence: '网页正文', content: view.text });
           }
           const scrollNote = atBottom
             ? (catalogUrl ? `已到达当前页底部，请优先 click_text("下一话") 或 open("${catalogUrl}") 回目录切下一话` : '已到达当前页底部，请优先 click_text("下一话") 切下一话')
@@ -473,11 +440,11 @@ export async function runBrowserExploreLoop({
           currentView.sawImage = true;
           lastLookKey = lookKey;
           consecutiveUnreadVisualScrolls = 0;
-          const prevSameUrl = collected.find((x) => x.url === currentView.url && x.evidence === '网页画面');
+          const prevSameUrl = sources.hasVisual(currentView.url);
           const posLabel = Number.isFinite(Number(currentView.scrollPercent)) ? `[位置 ${currentView.scrollPercent}%] ` : '';
           const pageHint = !prevSameUrl && currentView.text ? `\n页面文字：${currentView.text.slice(0, 240)}` : '';
           const visualText = `${posLabel}画面观察：${obs.text.trim().slice(0, 700)}${pageHint}`;
-          recordSource({ url: currentView.url, title: currentView.title || currentView.url, evidence: '网页画面', content: visualText });
+          sources.record({ url: currentView.url, title: currentView.title || currentView.url, evidence: '网页画面', content: visualText });
           trace.push({ step, action: 'look', ok: true, scrollPercent: currentView.scrollPercent ?? 0, observation: obs.text.trim().slice(0, 320) });
         } else {
           trace.push({ step, action: 'look', ok: false, reason: obs?.reason || '画面信息不足' });
@@ -488,11 +455,5 @@ export async function runBrowserExploreLoop({
     if (tab) await tab.close().catch(() => {});
   }
 
-  const rank = (s) => (s.evidence === '网页画面' ? 3 : s.evidence === '网页正文' ? 2 : 1);
-  const prioritized = [...collected]
-    .map((item, idx) => ({ item, idx, r: rank(item) }))
-    .sort((a, b) => (b.r - a.r) || (b.idx - a.idx))
-    .slice(0, 3)
-    .map((x) => x.item);
-  return { sources: prioritized, query: lastQuery, stepsUsed };
+  return { sources: sources.topSources(), query: lastQuery, stepsUsed };
 }

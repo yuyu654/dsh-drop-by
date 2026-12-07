@@ -1,32 +1,14 @@
 import fs from 'node:fs';
 import { randomUUID } from 'node:crypto';
+import { readJsonObject, writeJsonAtomic } from './json-file.js';
 import { DEFAULTS } from './config-defaults.js';
 import { STATE_PATH, loadConfig } from './config-store.js';
 
 export function loadState() {
   try {
-    return JSON.parse(fs.readFileSync(STATE_PATH, 'utf8'));
+    return readJsonObject(STATE_PATH);
   } catch {
     return {};
-  }
-}
-
-function readStateForWrite() {
-  try {
-    return JSON.parse(fs.readFileSync(STATE_PATH, 'utf8'));
-  } catch (error) {
-    if (error.code === 'ENOENT') return {};
-    throw error;
-  }
-}
-
-function writeStateAtomic(st) {
-  const tmp = STATE_PATH + '.' + randomUUID() + '.tmp';
-  try {
-    fs.writeFileSync(tmp, JSON.stringify(st, null, 2) + '\n', { encoding: 'utf8', flag: 'wx', mode: 0o600 });
-    fs.renameSync(tmp, STATE_PATH);
-  } finally {
-    fs.rmSync(tmp, { force: true });
   }
 }
 
@@ -90,7 +72,7 @@ function withStateWrite(update) {
     fs.writeFileSync(owner, String(process.pid), { flag: 'wx', mode: 0o600 });
     acquireStateLock(lock, owner);
     try {
-      return update(readStateForWrite());
+      return update(readJsonObject(STATE_PATH));
     } finally {
       fs.unlinkSync(lock);
     }
@@ -115,7 +97,7 @@ export function saveState(st) {
         next.feedback.lastProactive = disk.lastProactive;
       }
     }
-    writeStateAtomic(next);
+    writeJsonAtomic(STATE_PATH, next);
   });
 }
 
@@ -124,7 +106,7 @@ function updateFeedbackField(key, update) {
     const change = update(st);
     if (!change) return null;
     st.feedback = { ...st.feedback, [key]: change[key] };
-    writeStateAtomic(st);
+    writeJsonAtomic(STATE_PATH, st);
     return change.result;
   });
 }

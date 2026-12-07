@@ -95,6 +95,7 @@ test('agreements：识别口语事件型相对时间（等我洗完澡 / 下课�
 });
 
 test('agreements：聊天内直接查看、按关键词取消、取消最近一条与全部清空', async () => {
+  const { listActiveAgreements } = await import('../src/chat/agreements.js');
   const cfg = { timezone: 'Asia/Shanghai', agreements: { enabled: true } };
   const now = Date.parse('2026-11-24T19:00:00+08:00');
   await observeAgreement({
@@ -121,27 +122,28 @@ test('agreements：聊天内直接查看、按关键词取消、取消最近一�
       text: JSON.stringify({ items: [{ index: 0, anchor: '等我洗完澡', title: '吹头发', quote: '等我洗完澡提醒我吹头发' }] }),
     }),
   });
-  assert.equal(listAgreements(cfg, now + 2000).length, 2);
+  assert.equal(listActiveAgreements(cfg, now + 2000).length, 2);
 
   // 1. 查看待办
   const listed = handleAgreementChatCommand({ text: '我还有哪些提醒', peer: '10001', channel: 'qq', cfg, now: now + 2000 });
   assert.match(listed, /喝口水/);
   assert.match(listed, /吹头发/);
+  assert.match(listed, /等待补充提醒时间/);
 
   // 2. 疑问句不误删
   const q = handleAgreementChatCommand({ text: '要不要取消喝口水提醒？', peer: '10001', channel: 'qq', cfg, now: now + 2000 });
   assert.equal(q, '');
-  assert.equal(listAgreements(cfg, now + 2000).length, 2);
+  assert.equal(listActiveAgreements(cfg, now + 2000).length, 2);
 
   // 3. 按关键词取消
   const c1 = handleAgreementChatCommand({ text: '别提醒我喝口水了', peer: '10001', channel: 'qq', cfg, now: now + 2000 });
   assert.match(c1, /已取消.*喝口水/);
-  assert.equal(listAgreements(cfg, now + 2000).length, 1);
+  assert.equal(listActiveAgreements(cfg, now + 2000).length, 1);
 
   // 4. 取消最近一条
   const c2 = handleAgreementChatCommand({ text: '取消刚才那个提醒', peer: '10001', channel: 'qq', cfg, now: now + 2000 });
   assert.match(c2, /已取消.*吹头发/);
-  assert.equal(listAgreements(cfg, now + 2000).length, 0);
+  assert.equal(listActiveAgreements(cfg, now + 2000).length, 0);
 });
 
 test('tickDueAgreement：到点提醒优先走轻量无思考模型按人设生成，失败或违规才退回固定模板', async (t) => {
@@ -239,6 +241,14 @@ test('buildReplyContext：仅在本轮提醒实际落盘后注入防重复 DSH �
   assert.doesNotMatch(await buildReplyContext(dummyCtx, input), /【约定小本本已接管】/);
   await observeAgreement({ ...input, now, channel: 'qq', generate: async () => ({ ok: false }) });
   assert.doesNotMatch(await buildReplyContext(dummyCtx, input), /【约定小本本已接管】/);
+
+  const unclear = { ...input, at: now - 2000, text: '一会儿提醒我拿快递' };
+  await observeAgreement({ ...unclear, now, channel: 'qq', generate: async () => ({ ok: true,
+    text: JSON.stringify({ items: [{ index: 0, title: '拿快递', anchor: '一会儿', quote: unclear.text, kind: 'fuzzy', explicit: true }] }) }) });
+  const firstQuestion = await buildReplyContext(dummyCtx, { ...unclear, observed: true });
+  assert.match(firstQuestion, /大概几点提醒你/);
+  assert.doesNotMatch(firstQuestion, /小本本已接管/);
+  assert.doesNotMatch(await buildReplyContext(dummyCtx, { ...unclear, observed: true }), /大概几点提醒你/);
 
   const savedInput = { ...input, at: now - 1000 };
   let finishExtraction;

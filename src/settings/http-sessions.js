@@ -1,4 +1,4 @@
-import { loadConfig } from './config.js';
+import { loadSettingsConfig } from './config.js';
 import { dismissRollover, pendingRollovers } from '../chat/session-rollover.js';
 import { writeChatData } from '../channels/chat-store.js';
 import { douyinPrimary } from '../channels/douyin-im.js';
@@ -20,7 +20,7 @@ async function listSessions(req, json, {
   workspaceRegistry,
   sessionProjections,
 }) {
-  const cfg = loadConfig();
+  const cfg = loadSettingsConfig();
   const list = await listHostSessions({
     sessions: sessionsHost(),
     persistence: sessionPersistence(),
@@ -59,7 +59,7 @@ async function bindSession(req, json, {
   } catch {
     return json(400, { ok: false, error: '请求体不是 JSON' });
   }
-  const cfg = loadConfig();
+  const cfg = loadSettingsConfig();
   const primary = cfg.channels.primary || 'internal';
   const isInt = internalPrimary(cfg);
   const isDy = douyinPrimary(cfg);
@@ -172,7 +172,7 @@ async function switchRollover(req, json, {
   compactChatTools,
 }) {
   localApiOrigin(req.headers || {});
-  const curCfg = loadConfig();
+  const curCfg = loadSettingsConfig();
   if (!douyinPrimary(curCfg) && !internalPrimary(curCfg)) return json(400, { ok: false, error: '当前主通道不是抖音或内部会话' });
   const body = JSON.parse((await readBody(req)) || '{}');
   const b = internalPrimary(curCfg)
