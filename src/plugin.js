@@ -333,7 +333,8 @@ export function apply(ctx, config = {}) {
             obsPeer && canReadChat(cfg) && !chatChanging() && !inQuiet(now, cfg.quietHours, cfg.timezone)) {
           const dlg = chatDialogue(cfg);
           const outAt = Number(dlg?.outgoing?.lastAt) || 0;
-          if (outAt >= startedAt && outAt > lastObservedReplyAt &&
+          // 拆条逐句发消息时等待 8 秒静默再统一观察一次，避免每个气泡都触发一次 LLM 调用
+          if (outAt >= startedAt && outAt > lastObservedReplyAt && now - outAt >= 8_000 &&
               dlg?.incoming?.kind === 'private' && String(dlg.incoming.peer) === String(obsPeer) &&
               String(dlg.outgoing?.peer) === String(obsPeer) && dlg.outgoing?.text) {
             lastObservedReplyAt = outAt;

@@ -37,6 +37,8 @@ function timeQuestionText(title) {
   return '「' + title + '」大概几点提醒你呀？';
 }
 
+const TIME_ASK_RE = /(?:(?:大概)?(?:几点|什么时候|啥时候|几时|多久(?:之|以)?后).{0,10}(?:提醒|叫|喊|通知)|(?:提醒|叫|喊|通知)你.{0,8}(?:几点|什么时候|啥时候|几时))/u;
+
 // Reconcile only a completed reply from this peer. Preparation survives a restart
 // so an aborted generation leaves the reminder available if the same inbound message is replayed.
 export function confirmTimeQuestion(cfg, source, outgoing, now = Date.now()) {
@@ -45,12 +47,14 @@ export function confirmTimeQuestion(cfg, source, outgoing, now = Date.now()) {
       (source.channel !== 'qq' && outgoing.source !== 'reply') || typeof outgoing.text !== 'string') return false;
   const normalize = text => text.normalize('NFKC').replace(/[「」“”"'\s]/gu, '');
   const reply = normalize(outgoing.text);
-  if (!reply.includes('大概几点提醒你呀?')) return false;
+  if (!TIME_ASK_RE.test(reply)) return false;
   const opts = options(cfg);
   const { live } = read(now, opts, cfg);
-  const item = live.find(row => awaitingTime(row) && !row.askedAt && sourceMatches(row, source) &&
-    row.questionPreparedAt && row.questionPreparedAt <= outgoing.lastAt &&
-    reply.split(/[。！!？?\n]/u).some(sentence => sentence === normalize(timeQuestionText(row.title)).slice(0, -1)));
+  const candidates = live.filter(row => awaitingTime(row) && !row.askedAt && sourceMatches(row, source) &&
+    row.questionPreparedAt && row.questionPreparedAt <= outgoing.lastAt);
+  if (!candidates.length) return false;
+  const item = candidates.find(row => reply.includes(normalize(row.title)))
+    || (candidates.length === 1 ? candidates[0] : null);
   if (!item) return false;
   item.askedAt = outgoing.lastAt;
   write(live, opts);

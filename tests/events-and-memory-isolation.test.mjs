@@ -245,3 +245,30 @@ test('systemPrompt.context 通道：按 sessionId 严格隔离不串会话，消
   ch.stop();
   assert.equal(registered.size, 0);
 });
+
+test('confirmTimeQuestion 容忍人设润色后的时间追问，同时拒绝普通应和', async () => {
+  const { observeAgreement, prepareTimeQuestion, confirmTimeQuestion } = await import('../src/chat/agreements.js');
+  const { writeJsonAtomic, readJsonObject } = await import('../src/settings/json-file.js');
+  writeChatData('agreements', { items: [] });
+  const agCfg = { timezone: 'Asia/Shanghai', agreements: { enabled: true } };
+  const src = { channel: 'internal', peer: 'persona-ask' };
+  const text = '一会儿提醒我交作业';
+  await observeAgreement({
+    cfg: agCfg, ...src, at: NOW, now: NOW, text,
+    generate: async () => ({
+      ok: true,
+      text: JSON.stringify({ items: [{ index: 0, title: '交作业', anchor: '一会儿', quote: text, kind: 'fuzzy', explicit: true }] }),
+    }),
+  });
+  const q = await prepareTimeQuestion({ cfg: agCfg, ...src, at: NOW, text }, NOW);
+  assert.match(q, /交作业/);
+  // 普通应和不能误判为已追问
+  assert.equal(confirmTimeQuestion(agCfg, src, { peer: src.peer, source: 'reply', count: 1, lastAt: NOW + 1000, text: '好，我知道啦。' }, NOW + 1000), false);
+  // 人设润色后的追问能正常确认
+  assert.equal(confirmTimeQuestion(agCfg, src, { peer: src.peer, source: 'reply', count: 1, lastAt: NOW + 2000, text: '行吧，那交作业大概几点提醒你？' }, NOW + 2000), true);
+
+  // writeJsonAtomic 正常落盘与读回
+  const atomicPath = path.join(tmp, 'atomic-check.json');
+  writeJsonAtomic(atomicPath, { ok: true, v: 2 });
+  assert.deepEqual(readJsonObject(atomicPath), { ok: true, v: 2 });
+});
