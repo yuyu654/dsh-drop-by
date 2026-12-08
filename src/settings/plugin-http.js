@@ -1,6 +1,6 @@
 import { explorationItemsForUi } from './settings-view.js';
 import { configView } from './http-config-view.js';
-import { CONFIG_PATH, loadConfig, loadState, saveConfig } from './config.js';
+import { CONFIG_PATH, loadSettingsConfig, loadState, saveConfig } from './config.js';
 import { applyPresetToConfig, presetsForUi, resetPresetOverride, updatePresetOverride } from './presets.js';
 import { connectivity, diagnostics, feedbackSlotsForUi } from './diagnostics.js';
 import { refreshHostModelCatalog } from '../decision/hostllm.js';
@@ -80,7 +80,7 @@ export function registerPluginHttpRoutes(services) {
                     sessionId: sharedSessionId(), sessions: sessionsHost(), controller: sessionController(), persistence: sessionPersistence(),
                   }).catch(() => {});
                 }
-                const curCfg = loadConfig();
+                const curCfg = loadSettingsConfig();
                 return json(200, {
                   ok: true,
                   path: CONFIG_PATH,
@@ -98,7 +98,7 @@ export function registerPluginHttpRoutes(services) {
                 } catch {
                   return json(400, { ok: false, error: '请求体不是 JSON' });
                 }
-                const curCfg = loadConfig();
+                const curCfg = loadSettingsConfig();
                 const r = route === '/presets/apply'
                   ? applyPresetToConfig(curCfg, body?.id)
                   : route === '/presets/override'
@@ -106,7 +106,7 @@ export function registerPluginHttpRoutes(services) {
                   : resetPresetOverride(curCfg, body?.presetId);
                 if (!r.ok) return json(400, r);
                 saveConfig(r.cfg);
-                const latestCfg = loadConfig();
+                const latestCfg = loadSettingsConfig();
                 stopDisabledAutoExploration(latestCfg);
                 syncBuiltinExploreFeeds(() => latestCfg);
                 const note = route === '/presets/apply'
@@ -122,7 +122,7 @@ export function registerPluginHttpRoutes(services) {
                 });
               }
               if (route === '/diagnostics' && (req.method || 'GET') === 'GET') {
-                const cfg = loadConfig();
+                const cfg = loadSettingsConfig();
                 return json(200, await diagnostics({ cfg, st: loadState(), host: llmNow(cfg, { quiet: true }) }));
               }
               if (route === '/feedback/receipt' && req.method === 'POST') {
@@ -137,13 +137,13 @@ export function registerPluginHttpRoutes(services) {
                 if (typeof slot !== 'string' || !slot || typeof id !== 'string' || !id || typeof received !== 'boolean') {
                   return json(400, { ok: false, error: '接住率修改缺少有效参数' });
                 }
-                const cfg = loadConfig();
+                const cfg = loadSettingsConfig();
                 const next = setFeedbackReceipt(slot, id, received, { tz: cfg.timezone, cfg });
                 if (!next) return json(409, { ok: false, error: '这条记录当前无法修改，请刷新后再试。' });
                 return json(200, { ok: true, slots: feedbackSlotsForUi(next, cfg.timezone, cfg) });
               }
               if (route === '/connectivity' && req.method === 'POST') {
-                const cfg = loadConfig();
+                const cfg = loadSettingsConfig();
                 return json(200, await connectivity({ cfg, host: llmNow(cfg, { quiet: true }) }));
               }
               if (route === '/tick' && req.method === 'POST') {
@@ -176,7 +176,7 @@ export function registerPluginHttpRoutes(services) {
                 if (typeof body?.id !== 'string' || !/^[a-f0-9]{24}$/u.test(body.id)) {
                   return json(400, { ok: false, error: '缺少有效的条目标识' });
                 }
-                const cfg = loadConfig();
+                const cfg = loadSettingsConfig();
                 if (route === '/exploration/feedback' && !['more', 'change', 'pause', 'clear', 'delete'].includes(body.action)) {
                   return json(400, { ok: false, error: '未知的探索反馈操作' });
                 }
@@ -244,7 +244,7 @@ export function registerPluginHttpRoutes(services) {
                 const issue = getExplorationTopicIssue();
                 const fail = (reason) => json(200, { ok: false, reason, state: snapshot() });
                 if (!issue || issue.input !== body?.input || issue.field !== body?.field) return fail('TOPIC_CHANGED');
-                const cfg = loadConfig();
+                const cfg = loadSettingsConfig();
                 const next = { ...cfg.exploration };
                 const { field, input, title } = issue;
                 const items = field === 'interest' ? splitInterestItems(next.interest) : null;
@@ -267,7 +267,7 @@ export function registerPluginHttpRoutes(services) {
                 saveConfig({ ...cfg, exploration: next });
                 setExplorationTopicIssue(body.choice === 'work' ? { ...issue, input: replacement, field: field || 'nextTopic',
                   reason: 'WORK_SOURCE_REQUIRED' } : null);
-                return json(200, { ok: true, state: snapshot(), explorationItems: explorationItemsForUi(loadConfig()) });
+                return json(200, { ok: true, state: snapshot(), explorationItems: explorationItemsForUi(loadSettingsConfig()) });
               }
               if (route === '/explore' && req.method === 'POST') {
                 let body = {};
@@ -285,7 +285,7 @@ export function registerPluginHttpRoutes(services) {
               const sessionRoute = sessionRoutes.get(`${req.method || 'GET'} ${route}`);
               if (sessionRoute) return await sessionRoute(req, json, services);
               if (route === '/emotion/repair' && req.method === 'POST') {
-                const r = repairEmotionConfig({ cfg: loadConfig(), force: true });
+                const r = repairEmotionConfig({ cfg: loadSettingsConfig(), force: true });
                 return json(200, { ...r, state: snapshot() });
               }
               if (route === '/fullscreen-guard/redeploy' && req.method === 'POST') {
@@ -308,7 +308,7 @@ export function registerPluginHttpRoutes(services) {
                   ? body.sourceFiles.map((s) => String(s || '').trim()).filter(Boolean)
                   : null;
                 const dryRun = body?.dryRun === true;
-                const r = mergeMemorySessions({ cfg: loadConfig(), targetFile, sourceFiles, dryRun });
+                const r = mergeMemorySessions({ cfg: loadSettingsConfig(), targetFile, sourceFiles, dryRun });
                 return json(200, { ...r, state: snapshot() });
               }
               if (route === '/memory/restore' && req.method === 'POST') {
@@ -320,7 +320,7 @@ export function registerPluginHttpRoutes(services) {
                   return json(400, { ok: false, error: '请求体不是 JSON' });
                 }
                 const targetFile = typeof body?.targetFile === 'string' ? body.targetFile.trim() : '';
-                const r = restoreMemoryBackup({ cfg: loadConfig(), targetFile });
+                const r = restoreMemoryBackup({ cfg: loadSettingsConfig(), targetFile });
                 return json(200, { ...r, state: snapshot() });
               }
               return json(404, { ok: false, error: 'NOT_FOUND' });

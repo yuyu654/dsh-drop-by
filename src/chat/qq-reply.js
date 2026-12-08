@@ -21,7 +21,7 @@ import { consumeCompanionQqOutbound } from './send.js';
 import { recentTurns } from './outbound.js';
 import { REPLY_PACING_RULE, detectWindDownSignals, isExpectedAckForPrompt, isExplicitClose, isMinimalReply } from './chat-rhythm.js';
 import { brushoffMoodEnabled, evaluateBrushoffTurnWithLlm } from './brushoff-mood.js';
-import { agreementIntakeLane, handleAgreementChatCommandWithLlm, hasRecordedAgreement, hasRecordedReminder, isAgreementReminderRequest, observeAgreement } from './agreements.js';
+import { agreementIntakeLane, handleAgreementChatCommandWithLlm, hasRecordedAgreement, hasRecordedReminder, prepareTimeQuestion, confirmTimeQuestion, observeAgreement } from './agreements.js';
 import { requestsRoleplay } from './roleplay-followup.js';
 import { formatOngoingEventsContext } from './ongoing-events.js';
 import { resolveQqBoundSessionId, stageSystemReplyContext } from '../host/reply-context-channel.js';
@@ -239,6 +239,10 @@ export function observePrivateMessage(ctx, { peer, kind = 'private', text, at, c
     const channel = activeChatChannel(cfg);
     if (!timingOnly) observeCuriosity({ cfg, peer, channel, text, at, forward: forwardCuriosity(text, { item, title }) });
     if (cfg.agreements?.enabled !== true) return;
+    const { incoming, outgoing } = chatDialogue(cfg);
+    confirmTimeQuestion(cfg, { peer, channel }, outgoing);
+    const observedAt = channel === 'qq' && incoming.peer === String(peer) && incoming.ts === at &&
+      incoming.text === text.trim().slice(0, 80) ? incoming.observedAt : 0;
     const lane = agreementIntakeLane(text, at, cfg);
     if (!lane || (timingOnly && lane !== 'immediate')) return;
     const extract = agreementExtractor(ctx, cfg);
@@ -254,7 +258,7 @@ export function observePrivateMessage(ctx, { peer, kind = 'private', text, at, c
       return stillEnabled() ? answer : null;
     };
     const recent = recentDirectionTurns({ cfg, peer, at });
-    void observeAgreement({ cfg, peer, channel, text, at, generate, timingOnly, recentTurns: recent }).catch(() => {});
+    void observeAgreement({ cfg, peer, channel, text, at, observedAt, generate, timingOnly, recentTurns: recent }).catch(() => {});
   } catch { /* Notebook and feedback must never delay or stop the private reply. */ }
 }
 
@@ -377,11 +381,16 @@ export async function buildReplyContext(ctx, input) {
       !chatChanging() && !inQuiet(Date.now(), cfg.quietHours, cfg.timezone) && canReadChat(cfg) &&
       !/【约定小本本/.test(String(context || ''))
     ) {
+      const channel = activeChatChannel(cfg);
+      confirmTimeQuestion(cfg, { peer, channel }, chatDialogue(cfg).outgoing);
+      let question = '';
       for (const entry of reminderEntries) {
         if (typeof entry?.text !== 'string') continue;
+        const source = { cfg, text: entry.text, at: entry.at, peer, channel: activeChatChannel(cfg) };
+        question = await prepareTimeQuestion(source);
+        if (question) break;
         if (
-          isAgreementReminderRequest(entry.text, entry.at, cfg) &&
-          await hasRecordedReminder({ cfg, text: entry.text, at: entry.at, peer, channel: activeChatChannel(cfg) })
+          await hasRecordedReminder(source)
         ) {
           agreementHint = '【约定小本本已接管】用户正在定一次性提醒，后台「约定小本本」已自动记录并负责到点提醒；按人设自然口头答应即可，不要再额外创建一次性 DSH 定时器/定时任务（用户明确要求周期性重复任务时除外）。';
           break;
@@ -394,6 +403,7 @@ export async function buildReplyContext(ctx, input) {
           break;
         }
       }
+      if (question) agreementHint = '【提醒时间待确认】请把这句作为单独一句原样问用户：' + question + ' 不要猜时间或设定时器。';
     }
   } catch { /* Never block replying if agreement hint check fails. */ }
   const toolCap = Math.max(0, Math.trunc(Number(cfg?.rules?.chatSession?.maxToolCallsPerTurn) || 0));

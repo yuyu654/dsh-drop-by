@@ -88,8 +88,8 @@ test('设置回显及容量生效，专用到点通道只为明确短时约定�
     id: 'fixture-' + index, title, dueAt: at + (index + 1) * 86_400_000, status: 'pending', peer: 'someone-else', channel: 'qq',
   })) });
   const short = { ...input, peer: 'schedule-qq', cfg: { ...cfg, agreements: { ...cfg.agreements, soonMin: 2 } } };
-  const quote = '等会儿提醒我下楼取餐';
-  await observeAgreement({ ...short, text: quote, generate: mock('下楼取餐', '等会儿', quote) });
+  const quote = '两分钟后提醒我下楼取餐';
+  await observeAgreement({ ...short, text: quote, generate: mock('下楼取餐', '两分钟后', quote) });
   let now = at + 120000;
   t.mock.method(Date, 'now', () => now);
   const base = { ...short.cfg, enabled: true, dryRun: false, quietHours: [], busyHours: [],
@@ -104,7 +104,7 @@ test('设置回显及容量生效，专用到点通道只为明确短时约定�
   assert.equal(agreementItemsForUi(actual).find(row => row.path === change.path).value, 2);
   assert.equal(agreementItemsForUi(actual).length, 12);
   assert.equal(listForUi(actual).flatMap(group => group.items).some(row => row.path.startsWith('agreements.')), false);
-  assert.equal(listAgreements(actual, now).length, 2);
+  assert.equal(listAgreements(actual, now).length, 3);
 
   saveState({ day: '2026-11-22', real: { todaySent: 1, lastSendAt: now - 1000 } });
   let calls = 0;
@@ -135,6 +135,49 @@ test('设置回显及容量生效，专用到点通道只为明确短时约定�
   saveConfig({ ...actual, rules: { ...actual.rules, minGapMin: 1 } });
   assert.deepEqual(await tickDueAgreement(), { ok: true });
   assert.equal(loadState().real.todaySent, 3);
+});
+
+test('满额保持已有事项，批量返回与磁盘一致，降额后仍可改期和释放名额', async () => {
+  const { readChatData, writeChatData } = await import('../src/channels/chat-store.js');
+  const { pruneAgreements } = await import('../src/chat/agreements.js');
+  const { extractAndSave } = await import('../src/chat/agreement-extraction.js');
+  const { execFileSync } = await import('node:child_process');
+  const settings = maxItems => ({ ...cfg, agreements: { enabled: true, maxItems } });
+  const first = { id: 'original', title: '交表', peer: '1001', channel: 'qq',
+    status: 'pending', createdAt: at - 1, dueAt: at + 86400000 };
+  writeChatData('agreements', { items: [first] });
+  const record = (maxItems, titles, extra = {}) => {
+    const inputs = titles.map(title => ({ ...input, text: '十分钟后提醒我' + title }));
+    const items = inputs.map(({ text }, index) => ({ index, quote: text, title: titles[index],
+      anchor: '十分钟后', ...extra }));
+    return extractAndSave(inputs, settings(maxItems), at, async () => ({ ok: true, text: JSON.stringify({ items }) }));
+  };
+  const text = '十分钟后提醒我取快递，十分钟后提醒我买水果';
+  const multi = [{ ...input, text }];
+  const items = ['取快递', '买水果'].map(title => ({ index: 0, title, anchor: '十分钟后', quote: '十分钟后提醒我' + title }));
+  assert.deepEqual(await extractAndSave(multi, settings(2), at,
+    async () => ({ ok: true, text: JSON.stringify({ items }) })), []);
+  assert.deepEqual(readChatData('agreements').items, [first]);
+  const fresh = await record(2, ['取快递', '买水果']);
+  assert.deepEqual(fresh.map(item => item.title), ['取快递']);
+  assert.deepEqual(await record(1, ['写总结']), []);
+  pruneAgreements(settings(1), at);
+  assert.deepEqual(listAgreements(settings(1), at).map(item => item.id), [fresh[0].id, first.id]);
+  assert.deepEqual(await record(1, ['换时间'], { replaceId: 'stale-id' }), []);
+  const [replacement] = await record(1, ['交表'], { replaceId: first.id });
+  assert.ok(replacement);
+  const persisted = readChatData('agreements').items;
+  assert.equal(persisted.find(item => item.id === first.id).status, 'dismissed');
+  assert.deepEqual(persisted.filter(item => item.status === 'pending').map(item => item.id).sort(),
+    [fresh[0].id, replacement.id].sort());
+  const reloaded = execFileSync(process.execPath, ['--input-type=module', '-e',
+    `import { listAgreements } from ${JSON.stringify(new URL('../src/chat/agreements.js', import.meta.url).href)};
+     console.log(JSON.stringify(listAgreements(${JSON.stringify(settings(1))}, ${at}).map(x => x.id)))`], { encoding: 'utf8' });
+  assert.deepEqual(JSON.parse(reloaded).sort(), [fresh[0].id, replacement.id].sort());
+  assert.ok(dismissAgreement(fresh[0].id, settings(1), at));
+  assert.deepEqual(await record(1, ['写总结']), []);
+  assert.ok(dismissAgreement(replacement.id, settings(1), at));
+  assert.equal((await record(1, ['写总结'])).length, 1);
 });
 
 test('明确未发的到期提醒可以重试，已尝试而回执不明时不重复发送', async (t) => {
@@ -257,4 +300,59 @@ test('抖音只把新收的私信交给小本本，未等待会话回复也可�
   assert.equal(item.dueAt, now + 2 * 60_000);
   await poller.pollNow();
   assert.equal(calls, 1);
+});
+test('过去的分句不能冒充当前请求，后面的独立提醒仍能登记', async () => {
+  const past = '昨天下午三点提醒我交旧表';
+  const future = '明天早上八点提醒我交新表';
+  const text = past + '，' + future;
+  const rows = [
+    { index: 0, title: '交旧表', anchor: '下午三点', quote: past.slice(2) },
+    { index: 0, title: '交新表', anchor: '明天早上八点', quote: text },
+  ];
+  const saved = await observeAgreement({ ...input, peer: 'mixed-tenses', text,
+    generate: async () => ({ ok: true, text: JSON.stringify({ items: rows }) }) });
+  assert.deepEqual(saved.map(item => item.title), ['交新表']);
+  assert.equal(saved[0].dueAt, abs('2026-11-23T08:00'));
+
+  let calls = 0;
+  for (const prefix of ['如果昨天交了表，', '昨天同学说，', '昨天我说，', '昨天交了表，别']) {
+    await observeAgreement({ ...input, peer: 'mixed-blocked', text: prefix + future,
+      generate: async () => { calls++; } });
+  }
+  assert.equal(calls, 0);
+});
+
+test('并发观察共享抽取，失败后可重试，成功或有效空结果继续去重', async (t) => {
+  const { hasRecordedReminder } = await import('../src/chat/agreements.js');
+  t.mock.method(Date, 'now', () => at);
+  const text = '十分钟后提醒我交表';
+  const src = { ...input, text, peer: 'retry-once' };
+  let fail;
+  const first = observeAgreement({ ...src, generate: () => new Promise(resolve => { fail = resolve; }) });
+  let attempts = 0;
+  const retry = () => observeAgreement({ ...src, generate: () => {
+    attempts++;
+    return mock('交表', '十分钟后', text)();
+  } });
+  const second = retry();
+  const duplicate = retry();
+  const replyCheck = hasRecordedReminder(src);
+  fail({ ok: false });
+  const results = await Promise.all([first, second, duplicate, retry()]);
+  assert.equal(results.flat().length, 1);
+  assert.equal(await replyCheck, true);
+  assert.equal(attempts, 1);
+  assert.deepEqual(await retry(), []);
+  assert.equal(attempts, 1);
+
+  for (const bad of ['{', '{}']) {
+    const malformed = { ...src, peer: 'retry-malformed-' + bad };
+    await observeAgreement({ ...malformed, generate: async () => ({ ok: true, text: bad }) });
+    const [saved] = await observeAgreement({ ...malformed, generate: mock('交表', '十分钟后', text) });
+    assert.equal(saved.title, '交表');
+  }
+  const empty = { ...src, peer: 'nothing-to-record' };
+  await observeAgreement({ ...empty, generate: async () => ({ ok: true, text: '{"items":[]}' }) });
+  await observeAgreement({ ...empty, generate: async () => { attempts++; } });
+  assert.equal(attempts, 1);
 });

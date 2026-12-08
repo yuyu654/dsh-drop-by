@@ -19,6 +19,6 @@ export function sendChatRound({ cfg, to, ...opts }) {
     });
   }
   return douyinPrimary(cfg)
-    ? sendDouyinText({ cfg, peer: to, text: opts.text, source: opts.source, canDispatch: opts.canDispatch })
+    ? sendDouyinText({ cfg, peer: to, text: opts.text, source: opts.source, dryRun: opts.dryRun, canDispatch: opts.canDispatch })
     : sendQQRound({ to, ...opts });
 }

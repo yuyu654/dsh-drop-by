@@ -412,3 +412,19 @@ test('Bug 11 & 12: 连续空白画布滚动触发停止提示；清晰漫画页�
   });
   assert.match(visualPrompts.at(-1), /请立刻调用 look 识图读画格/);
 });
+
+test('browser sources retain overlapping text windows and the final summary once', async () => {
+  const url = 'https://example.org/article';
+  const steps = [{ action: 'open', url }, { action: 'scroll' }, { action: 'scroll' }, { action: 'done', summary: '归纳' }];
+  const tab = {
+    open: async () => ({ url, text: '第一段，共同段落', links: [] }),
+    scroll: async () => ({ url, text: '共同段落，结尾', links: [] }),
+    close: async () => {},
+  };
+  const result = await runBrowserExploreLoop({
+    openTab: async () => tab,
+    generate: async () => ({ ok: true, text: JSON.stringify(steps.shift()) }),
+  });
+  assert.equal(result.sources.length, 1);
+  assert.equal(result.sources[0].content, '归纳\n第一段，共同段落，结尾');
+});

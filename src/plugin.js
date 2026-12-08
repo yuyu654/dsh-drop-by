@@ -1,3 +1,4 @@
+import { pluginSnapshot } from './host/plugin-snapshot.js';
 // plugin.js —— dsh-drop-by 的 dsh 插件壳（宿主半侧）。
 //
 // 它做的事和 `node src/run.js --loop` 一模一样，只是**不再另开进程**：
@@ -25,28 +26,24 @@ import { serviceOf, whenService, noteMount, makeLog, summaryLine } from './host/
 import { registerReplyContextChannel } from './host/reply-context-channel.js';
 import { observeDeliveredReply } from './chat/post-reply-observer.js';
 import path from 'node:path';
-import { loadConfig, loadState, CONFIG_PATH } from './settings/config.js';
+import { loadConfig, CONFIG_PATH } from './settings/config.js';
 import { tick, tickDueAgreement, tickQqContinuation, qqContinuationEnabled } from './decision/engine.js';
-import { listAgreements, dueAgreement, flushAgreementIntake, pruneAgreements } from './chat/agreements.js';
-import { explorationFeedbackForUi } from './explore/exploration-feedback.js';
+import { confirmTimeQuestion, dueAgreement, flushAgreementIntake, pruneAgreements } from './chat/agreements.js';
 import { createQqContinuation } from './chat/qq-continuation.js';
 import { createCompactChatTools } from './chat/compact-chat-tools.js';
 import { characterRestAt } from './decision/character-rest.js';
 import { inQuiet } from './perception/schedule.js';
-import { busyNow, builtinYears, deepseekPeakStatus } from './perception/holidays.js';
+import { busyNow, builtinYears } from './perception/holidays.js';
 import { refreshCalendar } from './perception/calendar.js';
-import { disposeFullscreenGuard, fullscreenGuardStatus } from './perception/fullscreen-guard.js';
+import { disposeFullscreenGuard } from './perception/fullscreen-guard.js';
 import { loadPersona } from './decision/persona.js';
-import { explorationStatus, explorationMood, loadExploration } from './explore/explore.js';
+import { loadExploration } from './explore/explore.js';
 import { makeHostLlm, setHostLlmContext, setHostLlmTrace } from './decision/hostllm.js';
-import { detectSources, detectEmotionPortrait } from './settings/detect.js';
-import { inspectEmotionPlugin, appendEmotionInbox, repairEmotionConfig } from './decision/emotion-sync.js';
-import { inspectMemory } from './decision/memorysource.js';
+import { appendEmotionInbox, repairEmotionConfig } from './decision/emotion-sync.js';
 import { watchVideo } from './perception/video-host.js';
-import { activeBackgroundTask, bindActionExecutor, isHandledActionMessage, stopBackgroundTask, tryStopBackgroundTaskCommand, tryStopExplorationCommand } from './chat/action-proposal.js';
+import { bindActionExecutor, isHandledActionMessage, stopBackgroundTask, tryStopBackgroundTaskCommand, tryStopExplorationCommand } from './chat/action-proposal.js';
 import { tickRoleplayFollowup } from './chat/roleplay-followup.js';
 import { createTaskCallbacks } from './chat/task-callbacks.js';
-import { pendingRollovers } from './chat/session-rollover.js';
 import { qqRolloverAdapter } from './chat/qq-rollover-adapter.js';
 import { fullQqIncomingText, isBridgeManagedMessage } from './chat/qq-debounce.js';
 import { executeQqCommand } from './chat/qq-command.js';
@@ -55,17 +52,11 @@ import { syncBuiltinExploreFeeds } from './explore/explore-feeds.js';
 import { createExplorationRunner } from './explore/plugin-exploration.js';
 import { registerPluginHttpRoutes } from './settings/plugin-http.js';
 import { registerPluginSessionHooks, registerPluginTools } from './chat/plugin-session.js';
-import {
-  registerExploreSource, registerMoodSource, registerMemorySource, registerTopicProvider,
-  listExtensions, notifyExternalMoodMessage, shouldUseBuiltinEmotion, inspectActiveMood,
-} from './settings/extensions.js';
-import { chatBinding, chatChanging, markChatBoot, readyDouyinBinding, switchState } from './channels/chat-switch.js';
+import { registerExploreSource, registerMoodSource, registerMemorySource, registerTopicProvider, listExtensions, notifyExternalMoodMessage, shouldUseBuiltinEmotion } from './settings/extensions.js';
+import { chatBinding, chatChanging, markChatBoot, readyDouyinBinding } from './channels/chat-switch.js';
 import { channelRolloverAdapter } from './chat/channel-rollover-adapter.js';
-import { douyinPeer, douyinPeerName, douyinPrimary, pollDelayMs, readDouyinState } from './channels/douyin-im.js';
-import {
-  bindInternalDispatcher, dispatchToHostSession, internalPrimary, internalSessionId,
-  observeBoundSessionModel, readInternalState, sharedSessionId, syncInternalHistory,
-} from './channels/internal.js';
+import { douyinPeerName, douyinPrimary, pollDelayMs } from './channels/douyin-im.js';
+import { bindInternalDispatcher, dispatchToHostSession, internalPrimary, internalSessionId, observeBoundSessionModel, sharedSessionId, syncInternalHistory } from './channels/internal.js';
 import { createDouyinSession } from './channels/douyin-session.js';
 import { activeChatChannel, canReadChat, chatDialogue, chatPeer, emotionPeer, sendChatRound } from './channels/external.js';
 import { agreementLlm, buildReplyContext, observePrivateMessage } from './chat/qq-reply.js';
@@ -76,9 +67,6 @@ export const name = 'dsh-drop-by';
 
 /** 不声明任何必需服务（见文件头第 1 条）。 */
 export const inject = [];
-
-/** 状态接口前缀（浏览器/curl 都能看）。 */
-const API_PREFIX = '/api/dsh-drop-by';
 
 const DEFAULTS = {
   enabled: true,
@@ -134,7 +122,7 @@ export function apply(ctx, config = {}) {
     },
     async prepare({ cfg, peer, text, at, items }) {
       const context = await buildReplyContext(ctx, { cfg, peer, kind: 'private', text, at, bridgeText: items.at(-1)?.text,
-        messageTimes: items.map(item => item.ts), directionTurns: items.slice(0, -1), observed: true });
+        messageTimes: items.map(item => item.ts), burstMessages: items.map(item => ({ text: item.text, at: item.ts })), directionTurns: items.slice(0, -1), observed: true });
       const clip = items.findLast(item => item.item);
       let video = '';
       if (clip && cfg.content?.forward?.enabled !== false) {
@@ -151,6 +139,10 @@ export function apply(ctx, config = {}) {
         '</external_reply_context>'].filter(Boolean).join('\n');
     },
     onSent: ({ cfg, peer, text, at }) => {
+      if (cfg.agreements?.enabled === true) {
+        try { confirmTimeQuestion(cfg, { channel: 'douyin', peer }, { peer, source: 'reply', text, lastAt: at, count: 1 }); }
+        catch (error) { log.warn('抖音提醒追问回执：' + error.message); }
+      }
       if (shouldUseBuiltinEmotion(cfg, at)) appendEmotionInbox({ user: emotionPeer(cfg), role: 'ai', text, t: at });
       notifyExternalMoodMessage({ peer: emotionPeer(cfg), role: 'ai', text, at, channel: 'douyin', cfg });
     },
@@ -303,8 +295,9 @@ export function apply(ctx, config = {}) {
     pruneAgreements(cfg, now);
     const source = { channel: activeChatChannel(cfg), peer: chatPeer(cfg) };
     if (!source.peer || !canReadChat(cfg) || chatChanging() || inQuiet(now, cfg.quietHours, cfg.timezone)) return false;
+    const { incoming, outgoing } = chatDialogue(cfg);
+    confirmTimeQuestion(cfg, source, outgoing, now);
     if (source.channel === 'qq') {
-      const { incoming } = chatDialogue(cfg);
       const key = [incoming.peer, incoming.ts, incoming.text].join(':');
       const age = now - incoming.ts;
       if (key !== lastQuickInbound && incoming.kind === 'private' && incoming.peer === source.peer && incoming.observedAt &&
@@ -340,7 +333,8 @@ export function apply(ctx, config = {}) {
             obsPeer && canReadChat(cfg) && !chatChanging() && !inQuiet(now, cfg.quietHours, cfg.timezone)) {
           const dlg = chatDialogue(cfg);
           const outAt = Number(dlg?.outgoing?.lastAt) || 0;
-          if (outAt >= startedAt && outAt > lastObservedReplyAt &&
+          // 拆条逐句发消息时等待 8 秒静默再统一观察一次，避免每个气泡都触发一次 LLM 调用
+          if (outAt >= startedAt && outAt > lastObservedReplyAt && now - outAt >= 8_000 &&
               dlg?.incoming?.kind === 'private' && String(dlg.incoming.peer) === String(obsPeer) &&
               String(dlg.outgoing?.peer) === String(obsPeer) && dlg.outgoing?.text) {
             lastObservedReplyAt = outAt;
@@ -429,99 +423,13 @@ export function apply(ctx, config = {}) {
     warn: log.warn,
   });
 
-  /** 状态快照：状态接口、工具、以及 --status 之外的自检都用它。 */
   function snapshot() {
     const cfg = loadConfig();
-    const binding = activeBoundSession(cfg);
-    const isDy = douyinPrimary(cfg);
-    const isInt = internalPrimary(cfg);
-    const internalState = isInt && binding.sessionId ? readInternalState(binding.sessionId) : null;
-    let st = {};
-    try {
-      st = loadState();
-    } catch {
-      st = {};
-    }
-    const llm = lastRun?.llm || null;
-    return {
-      plugin: name,
-      enabled: opt.enabled !== false && cfg.enabled !== false,
-      dryRun: cfg.dryRun !== false,
-      tickMinutes: tickMinutes(),
-      ticks,
-      running,
-      lastAt: lastAt ? new Date(lastAt).toISOString() : null,
-      nextAt: nextAt ? new Date(nextAt).toISOString() : null,
-      lastError,
-      last: lastRun,
-      compactChatTools: compactChatTools.status(),
-      agreements: { enabled: cfg.agreements?.enabled === true, timezone: cfg.timezone, items: listAgreements(cfg).map(
-        ({ id, title, dueAt, explicit }) => ({ id, title, dueAt, explicit })) },
-      exploration: (() => {
-        const state = loadExploration();
-        const persona = loadPersona({ cfg });
-        const peakStatus = deepseekPeakStatus(Date.now(), cfg);
-        const status = explorationStatus(state, persona);
-        return { ...status, feedback: explorationFeedbackForUi(status, cfg), auto: cfg.exploration.auto, mode: cfg.exploration?.mode === 'light' ? 'light' : 'deep', running: Boolean(explorationRunner.getRun()),
-          runId: explorationRunner.getRun()?.id || null, runNotice: explorationRunner.getRunNotice(), topicIssue: explorationRunner.getTopicIssue(),
-          offPeakOnly: cfg.exploration.offPeakOnly === true,
-          pausedForRest: cfg.exploration.auto === true && characterRestAt(cfg).asleep,
-          nextTopic: String(cfg.exploration?.nextTopic || ''),
-          peakStatus,
-          mood: cfg.exploration.mood === true ? explorationMood(state, persona, Date.now(), cfg.exploration) : null };
-      })(),
-      today: {
-        real: Number(st?.real?.todaySent) || 0,
-        sim: Number(st?.sim?.todaySent) || 0,
-      },
-      content: {
-        mode: String(cfg?.content?.mode || 'auto'),
-        llm,
-      },
-      externalChat: {
-        primary: cfg.channels.primary,
-        restartRequired: isDy && !!switchState().restartBoot,
-        sessionId: binding.sessionId || '',
-        sessionTitle: binding.sessionTitle || internalState?.title || '',
-        sharedWithQq: Boolean(binding.qqBinding?.peerId),
-        ...(isInt ? {
-          bound: Boolean(binding.sessionId),
-          syncedAt: internalState?.syncedAt || 0,
-          lastUserAt: internalState?.incoming?.ts || 0,
-        } : {}),
-        ...(isDy ? {
-          polledAt: readDouyinState(douyinPeer(cfg)).polledAt,
-          status: readDouyinState(douyinPeer(cfg)).pollError || readDouyinState(douyinPeer(cfg)).replyError || '',
-          gap: !!readDouyinState(douyinPeer(cfg)).gap,
-          retryAt: readDouyinState(douyinPeer(cfg)).retryAt,
-        } : {}),
-      },
-      send: {
-        enabled: cfg?.send?.enabled === true,
-        peer: isInt
-          ? (binding.sessionTitle || (binding.sessionId ? binding.sessionId.slice(0, 8) : ''))
-          : isDy ? douyinPeerName(cfg) || douyinPeer(cfg) : cfg.channels.qq.peerId || '',
-      },
-      mail: {
-        enabled: cfg?.mail?.enabled === true,
-        last: lastRun?.mail || null,
-      },
-      // 三条链路：开关 + 实测（插件装没装、配对没、盯梢开着没、手机端配置齐没）
-      sources: {
-        switches: {
-          phone: cfg?.sources?.phone?.enabled !== false,
-          qq: cfg?.sources?.qq?.enabled !== false,
-          douyin: cfg?.sources?.douyin?.enabled !== false,
-        },
-        detect: detectSources(cfg),
-      },
-      emotion: inspectActiveMood({ cfg, peer: emotionPeer(cfg), baseEmotion: { ...detectEmotionPortrait(), ...inspectEmotionPlugin({ cfg }) } }),
-      memory: inspectMemory({ cfg }),
-      extensions: listExtensions(),
-      fullscreenGuard: fullscreenGuardStatus(cfg),
-      activeTask: activeBackgroundTask(),
-      rollovers: pendingRollovers(rolloverFile, rolloverAdapter),
-    };
+    return pluginSnapshot({
+      cfg, binding: activeBoundSession(cfg), name, enabled: opt.enabled !== false,
+      tickMinutes: tickMinutes(), ticks, running, lastAt, nextAt, lastError, lastRun,
+      compactChatTools, explorationRunner, rolloverFile, rolloverAdapter,
+    });
   }
 
   async function openSharedSession(cfg, existingId, kind = 'douyin', customTitle = '') {

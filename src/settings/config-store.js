@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { readJsonObject, writeJsonAtomic } from './json-file.js';
 import { DEFAULTS } from './config-defaults.js';
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -46,16 +47,38 @@ function merge(base, over) {
   return out;
 }
 
-export function loadConfig() {
-  let raw = {};
-  let hasFile = false;
-  try {
-    raw = JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf8'));
-    hasFile = Boolean(raw && typeof raw === 'object' && Object.keys(raw).length > 0);
-  } catch {
-    raw = {};
+function validateSections(value, defaults = DEFAULTS, section = '') {
+  if (!isObj(value)) {
+    throw new Error(`${path.basename(CONFIG_PATH)} 的${section || '根节点'}必须是 JSON 对象。`);
   }
-  const cfg = merge(DEFAULTS, raw);
+  for (const [key, child] of Object.entries(defaults)) {
+    if (isObj(child) && Object.hasOwn(value, key)) {
+      validateSections(value[key], child, section ? section + '.' + key : key);
+    }
+  }
+}
+
+function readConfigFile() {
+  const raw = readJsonObject(CONFIG_PATH);
+  validateSections(raw);
+  return raw;
+}
+
+export function loadConfig() {
+  try {
+    return loadSettingsConfig();
+  } catch {
+    return { ...normalizeConfig({}), enabled: false };
+  }
+}
+
+export function loadSettingsConfig() {
+  return normalizeConfig(readConfigFile());
+}
+
+function normalizeConfig(raw) {
+  const hasFile = Object.keys(raw).length > 0;
+  const cfg = merge(structuredClone(DEFAULTS), raw);
   const rawPrimary = raw?.channels?.primary;
   if (rawPrimary === 'internal' || rawPrimary === 'qq' || rawPrimary === 'douyin') {
     cfg.channels.primary = rawPrimary;
@@ -100,11 +123,10 @@ export function loadConfig() {
 }
 
 export function saveConfig(cfg) {
-  const dir = path.dirname(CONFIG_PATH);
-  fs.mkdirSync(dir, { recursive: true });
-  const tmp = `${CONFIG_PATH}.${process.pid}.${Date.now()}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(cfg, null, 2) + '\n', 'utf8');
-  fs.renameSync(tmp, CONFIG_PATH);
+  readConfigFile();
+  validateSections(cfg);
+  fs.mkdirSync(path.dirname(CONFIG_PATH), { recursive: true });
+  writeJsonAtomic(CONFIG_PATH, cfg);
 }
 
 /** 支持 "idle.awaySec" 这种路径读。 */

@@ -5,6 +5,7 @@ import { watchVideo } from '../perception/video-host.js';
 import { appendEmotionInbox, inspectEmotionPlugin, repairEmotionConfig } from '../decision/emotion-sync.js';
 import { inspectMemory, mergeMemorySessions } from '../decision/memorysource.js';
 import { refreshHostModelCatalog } from '../decision/hostllm.js';
+import { confirmTimeQuestion } from './agreements.js';
 import { buildReplyContext } from './qq-reply.js';
 import { installQqPromptMerge } from './qq-debounce.js';
 import { createSessionRollover } from './session-rollover.js';
@@ -435,8 +436,12 @@ export function registerPluginSessionHooks({
       douyin.observe(session, event);
       const cfg = loadConfig();
       if (internalPrimary(cfg)) {
-        observeInternalEvent(session, event, cfg);
+        const observed = observeInternalEvent(session, event, cfg);
         if (event?.type === 'assistant/message') {
+          if (cfg.agreements?.enabled === true && observed?.outgoing?.count > 0) {
+            try { confirmTimeQuestion(cfg, { channel: 'internal', peer: session.id }, observed.outgoing); }
+            catch (error) { log.warn('内部会话提醒追问回执：' + error.message); }
+          }
           const text = assistantText(event.data?.message);
           if (text) lastAssistant.set(session.id, { turn: event.data?.turn, text });
           return;

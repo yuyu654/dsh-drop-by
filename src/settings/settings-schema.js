@@ -330,7 +330,7 @@ export const SCHEMA = [
   // ================================================================ 约定小本本（直出在「约定小本本」卡片内）
   { group: '约定小本本', path: 'agreements.enabled', label: '约定小本本', type: 'bool', hint: '默认关闭。启用后，从配置的私聊捕捉有时间的未来事项。明确短时提醒可跳过普通消息间隔，仍遵守静默、忙碌、角色睡眠、每日上限和发送开关。' },
   { group: '约定小本本', path: 'agreements.model', label: '约定抽取模型', type: 'str', max: 120, dep: dep('agreements.enabled', false), hint: '可填当前宿主供应商的轻量模型 ID。留空优先用同一供应商可用的 Flash、Mini、Lite 等轻量模型，否则用当前模型做短抽取。' },
-  { group: '约定小本本', path: 'agreements.maxItems', label: '小本本最多保留', type: 'int', min: 1, max: 24, unit: '条', dep: dep('agreements.enabled', false), hint: '默认 8 条。满了优先保留临近、明确请你提醒的事项。' },
+  { group: '约定小本本', path: 'agreements.maxItems', label: '小本本待办容量', type: 'int', min: 1, max: 24, unit: '条', dep: dep('agreements.enabled', false), hint: '默认 8 条。满额后暂停新增。调低容量会保留已有待办，完成或取消后可腾出名额。' },
   { group: '约定小本本', path: 'agreements.aheadMin', label: '远期明确约定提前提醒', type: 'int', min: 0, max: 180, unit: '分钟', dep: dep('agreements.enabled', false), hint: '默认 10 分钟。明确要求的短时约定到点才提醒，普通事项到点后才跟进。' },
   { group: '约定小本本', foldSection: '细节与时间换算', path: 'agreements.followUpMin', label: '约定到点后还能跟进多久', type: 'int', min: 0, max: 1440, unit: '分钟', dep: dep('agreements.enabled', false), hint: '默认 60 分钟。静默、忙碌、角色睡眠或额度限制仍有效。填 0 只在到点的这一分钟内补发。' },
   { group: '约定小本本', foldSection: '细节与时间换算', path: 'agreements.expireHours', label: '到点后约定保留多久', type: 'int', min: 1, max: 168, unit: '小时', dep: dep('agreements.enabled', false), hint: '默认 24 小时。超过此时限从小本本清理。' },

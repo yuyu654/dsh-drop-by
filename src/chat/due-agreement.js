@@ -13,6 +13,7 @@ import {
   markAgreementSent,
   releaseAgreement,
 } from './agreements.js';
+import { beginAgreementDispatch, finishUnknownDispatch } from './agreement-lifecycle.js';
 import { busyNow } from '../perception/holidays.js';
 import { activeChatChannel, canReadChat, chatPeer, externalInFlight, sendChatRound } from '../channels/external.js';
 import { chatChanging } from '../channels/chat-switch.js';
@@ -110,11 +111,13 @@ export async function tickDueAgreement({ active = () => true, send = sendChatRou
       timeoutMs: cfg.send?.timeoutMs, canDispatch() {
         const fresh = loadConfig();
         const at = Date.now();
-        dispatchStarted = agreementStillClaimed(item.id, fresh, at, source) && permits(fresh, at, loadState(), startedAt);
+        if (!permits(fresh, at, loadState(), startedAt)) return false;
+        if (dispatchStarted) return agreementStillClaimed(item.id, fresh, at, source);
+        dispatchStarted = beginAgreementDispatch(item.id, fresh, at, source);
         return dispatchStarted;
       } });
   } catch {
-    if (dispatchStarted) markAgreementSent(item.id, cfg, Date.now());
+    if (dispatchStarted) finishUnknownDispatch(item.id, cfg, Date.now());
     else releaseAgreement(item.id, cfg, Date.now());
     return { ok: false, reason: 'SEND_FAILED' };
   }
@@ -124,11 +127,11 @@ export async function tickDueAgreement({ active = () => true, send = sendChatRou
     return null;
   }
   if (!result?.ok) {
-    const errTxt = String(result?.error || result?.reason || '');
-    const uncertain = result?.parts > 0 || result?.attempted === true ||
-      (result?.attempted !== false && /timeout|timed out|abort/i.test(errTxt));
-    if (uncertain) markAgreementSent(item.id, cfg, Date.now());
-    else releaseAgreement(item.id, cfg, Date.now());
+    // Some bridge versions return an HTTP rejection without an attempted flag.
+    const rejected = result?.attempted === false || (result?.attempted == null &&
+      /^HTTP (?:400|401|403|404|405|413|415|422|429)\b/i.test(String(result?.error || '')));
+    if (rejected && !(result.parts > 0)) releaseAgreement(item.id, cfg, Date.now());
+    else finishUnknownDispatch(item.id, cfg, Date.now());
     return { ok: false, reason: 'SEND_FAILED' };
   }
   const at = result.sentAt || Date.now();

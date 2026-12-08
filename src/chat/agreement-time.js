@@ -26,7 +26,19 @@ const anchorPattern = new RegExp([
 ].join('|'), 'gu');
 const clockPart = new RegExp('^(' + period + ')?\\s*(?:(\\d{1,2})[：:](\\d{2})|(' + integer + ')点(?:(半)|(' + integer + ')分)?)$', 'u');
 const datePart = new RegExp('^(' + date + '|' + day + ')\\s*(.*)$', 'u');
-export const noCapture = /(?:别|不用|不必|无须|不需要|不要(?!忘|漏)).{0,22}(?:提醒|叫我|通知我)|提醒.{0,10}(?:不用了|算了)|取消|开玩笑|打个比方|举个例子|(?:他说|她说|同学说|朋友说|原话是)|假如|假设|如果|昨晚|昨天|前天/u;
+const unsafeContext = /(?:别(?!忘|漏)|不用|不必|无须|不需要|不要(?!忘|漏)).{0,22}(?:提醒|叫我|通知我)|提醒.{0,10}(?:不用了|算了)|取消|开玩笑|打个比方|举个例子|(?:他|她|同学|朋友|老师|同事|室友)(?:刚才|昨天|之前)?(?:说|问|发消息说)|原话是|假如|假设|要是|万一|如果/u;
+const pastClause = /昨晚|昨天|前天/u;
+
+// Reporting, negation and conditionals may govern the next clause too. Past
+// dates alone apply locally, so an independent future request can still enter.
+export function captureText(text) {
+  if (typeof text !== 'string' || unsafeContext.test(text)) return '';
+  if (!pastClause.test(text)) return text;
+  if (/(?:昨天|昨晚|前天)[^。！？!?；;\n]{0,24}(?:说|问|写道|提过)[，,：“"「『]/u.test(text)) return '';
+  // Keep source offsets so extraction quotes can be checked against this mask.
+  return text.replace(/[^。！？!?，,；;\n]+/gu, clause =>
+    pastClause.test(clause) ? ' '.repeat(clause.length) : clause);
+}
 export const agreementOptions = (cfg) => ({ ...AGREEMENT_DEFAULTS, ...cfg?.agreements });
 export const bounded = (opts, key, lo, hi) => {
   const value = Number(opts[key]);
@@ -41,7 +53,8 @@ const eventCue = /(?:等.{1,20}(?:完|结束|之后|以后)|(?:结束|完毕|散
 const broadOnly = /^(?:过几天|这[几两]天|最近|改天|有空)(?:再|以后|的时候)?$/u;
 
 export function agreementIntakeLane(text, at, cfg) {
-  if (typeof text !== 'string' || !Number.isFinite(at) || at <= 0 || noCapture.test(text)) return null;
+  text = captureText(text);
+  if (!text || !Number.isFinite(at) || at <= 0) return null;
   const hints = agreementAnchor(text, at, cfg);
   if (hints.length) return hints.some(hint => hint.short) ? 'immediate' : 'queued';
   if (durationCue.test(text) || eventCue.test(text)) return 'immediate';
@@ -117,7 +130,8 @@ export function wallTime(date, minute, zone) {
 }
 
 export function agreementAnchor(text, at, cfg) {
-  if (typeof text !== 'string' || !Number.isFinite(at) || at <= 0 || noCapture.test(text)) return [];
+  text = captureText(text);
+  if (!text || !Number.isFinite(at) || at <= 0) return [];
   const matches = [...text.matchAll(anchorPattern)];
   if (!matches.length) return [];
   const opts = agreementOptions(cfg);
@@ -226,6 +240,7 @@ export function resolveAgreementTime(row, input, cfg, explicit) {
   const hasDate = Object.hasOwn(row, 'targetDate');
   const hasClock = Object.hasOwn(row, 'localTime');
   const kind = row.kind ?? (hasOffset || hasClock ? 'exact' : hasDate ? 'date' : fallback?.kind);
+  if (fallback?.kind === 'fuzzy' && (hasOffset || hasClock)) return null;
   if (hasOffset) {
     if (kind !== 'exact' || hasDate || hasClock || (!durationCue.test(anchor) && fallback?.precision !== 'relative') ||
         !Number.isFinite(row.offsetMin) || row.offsetMin <= 0 || row.offsetMin > 365 * 1440) return null;
@@ -243,9 +258,7 @@ export function resolveAgreementTime(row, input, cfg, explicit) {
     return hasClock ? { kind, dueAt } : { kind, dueAt, targetDate: row.targetDate };
   }
   if (kind === 'fuzzy') {
-    if (!explicit) return { kind, dueAt: at };
-    const dueAt = fallback?.kind === 'fuzzy' ? fallback.dueAt : at + bounded(opts, 'soonMin', 1, 60) * MIN;
-    return { kind: 'exact', dueAt };
+    return { kind, dueAt: at };
   }
   return fallback && fallback.kind === kind ? fallback : null;
 }

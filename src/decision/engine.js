@@ -1,3 +1,47 @@
+import { readForwardedVideo } from './forwarded-video.js';
+import { loadConfig, loadState, saveState } from "../settings/config.js";
+import { probe, classifyActivity, anticheatRunning } from "../perception/probe.js";
+import { isFullscreenBlocked } from "../perception/fullscreen-guard.js";
+import { readChannels } from "../channels/index.js";
+import { decide, checkTierGap } from "./decide.js";
+import { append } from "../settings/logger.js";
+import { pruneOldRecords, recordDay } from "../settings/retention.js";
+import { hhmm } from "../settings/time.js";
+import { inQuiet } from "../perception/schedule.js";
+import { busyNow } from "../perception/holidays.js";
+import { activeChatChannel, canReadChat, chatDialogue, chatPeer, emotionPeer, externalInFlight } from '../channels/external.js';
+import { buildContext, selfMtime, lastHerMessage } from "./context.js";
+import { topicCandidates, withForwardContent, tierOfSlot } from "./topics.js";
+import { chitchatYield, chitchatJudgeNo } from './chitchat.js';
+import { characterRestAt, WIND_DOWN_HINT, WOKEN_HINT } from "./character-rest.js";
+import { closingCooldownActive } from "../chat/chat-rhythm.js";
+import { evaluateBrushoffNoReply } from '../chat/brushoff-mood.js';
+import { detectBusySpeech, scoreReceptivity } from './receptivity.js';
+import { detectTriggers } from "./triggers.js";
+import { summarizeVideo } from '../perception/videosum.js';
+import { outboundFor, answeredAlready, recentOutbound, recentTurns } from "../chat/outbound.js";
+import { settle, sweep, adaptiveExtraMin } from './feedback.js';
+import { generate as llmGenerate } from "./llm.js";
+import { loadPersona } from "./persona.js";
+import { buildSnapshot } from "./snapshot.js";
+import { shadowEligible, shadowRate, runShadow } from "./shadow.js";
+import { maybeWriteYesterdayReport } from "./report.js";
+import { judgeDecision } from "./judge.js";
+import { pollFishMail } from "../perception/fishmail.js";
+import { explainRun } from './explain.js';
+import { explorationMood, loadExploration } from "../explore/explore.js";
+import { portraitMood } from "./emotion-portrait.js";
+import { readPortraitMoodMap } from "./emotion-sync.js";
+import { resolveCombinedMood } from '../settings/extensions.js';
+import { isBridgeManagedMessage } from '../chat/qq-debounce.js';
+import { isHandledActionMessage } from '../chat/action-proposal.js';
+import { captureProjectAnswer } from '../chat/project-chat.js';
+import { freshDayState, previewState, settleBackfill, isScreenLocked, recordSendState, trackPcPresence } from './tick-state.js';
+import { buildTickRecord } from './tick-record.js';
+import { selectCandidates } from './tick-candidates.js';
+import { prepareTickContext } from './tick-context.js';
+import { draftTickMessage } from './tick-draft.js';
+import { deliverTick } from './tick-delivery.js';
 // engine.js —— 一拍的全部流程（判定 → 由头 → 生成 → 发送 → 落账）。
 //
 // 为什么单独一个文件：同一套流程有两个入口——
@@ -11,54 +55,6 @@
 //                 插件走宿主自己的 ctx.llm（hostllm.js），省掉一次 Electron 冷启动。
 //   · llmReady —— 由调用方告诉 compose「这套环境能不能用 llm」，省得它自己探测。
 
-import { loadConfig, loadState, saveState } from "../settings/config.js";
-import { probe, classifyActivity, anticheatRunning } from "../perception/probe.js";
-import { isFullscreenBlocked } from "../perception/fullscreen-guard.js";
-import { readChannels } from "../channels/index.js";
-import { decide, checkTierGap } from "./decide.js";
-import { append } from "../settings/logger.js";
-import { pruneOldRecords, recordDay } from "../settings/retention.js";
-import { hhmm } from "../settings/time.js";
-import { inQuiet } from "../perception/schedule.js";
-import { markAgreementFollowedUp } from '../chat/agreements.js';
-import { rememberExplorationShare } from "../explore/exploration-feedback.js";
-import { busyNow } from "../perception/holidays.js";
-import { activeChatChannel, canReadChat, chatDialogue, chatPeer, emotionPeer, externalInFlight, sendChatRound } from '../channels/external.js';
-import { chatChanging, readyDouyinBinding } from '../channels/chat-switch.js';
-import { recordActionOutbound } from '../chat/action-proposal.js';
-import { appendEmotionInbox } from './emotion-sync.js';
-import { buildContext, selfMtime, lastHerMessage } from "./context.js";
-import { topicCandidates, withForwardContent, tierOfSlot } from "./topics.js";
-import { noteChitchatSent, chitchatYield, chitchatJudgeNo } from "./chitchat.js";
-import { characterRestAt, WIND_DOWN_HINT, WOKEN_HINT } from "./character-rest.js";
-import { closingCooldownActive } from "../chat/chat-rhythm.js";
-import { evaluateBrushoffNoReply, noteProactiveForBrushoff } from "../chat/brushoff-mood.js";
-import { contextFeatures, detectBusySpeech, scoreReceptivity } from "./receptivity.js";
-import { detectTriggers } from "./triggers.js";
-import { summarizeVideo, readCache as readVideoCache } from "../perception/videosum.js";
-import { outboundFor, answeredAlready, recentOutbound, recentTurns } from "../chat/outbound.js";
-import { settle, sweep, noteSent, noteProactive, topicPreferenceMode, adaptiveExtraMin } from "./feedback.js";
-import { generate as llmGenerate } from "./llm.js";
-import { compose, guard } from "./compose.js";
-import { loadPersona } from "./persona.js";
-import { buildSnapshot } from "./snapshot.js";
-import { shadowEligible, shadowRate, runShadow } from "./shadow.js";
-import { maybeWriteYesterdayReport } from "./report.js";
-import { judgeDecision } from "./judge.js";
-import { pollFishMail } from "../perception/fishmail.js";
-import { explainRun } from './explain.js';
-import { explorationMood, loadExploration } from "../explore/explore.js";
-import { portraitMood } from "./emotion-portrait.js";
-import { readPortraitMoodMap } from "./emotion-sync.js";
-import { resolveCombinedMood, notifyExternalMoodMessage, shouldUseBuiltinEmotion } from "../settings/extensions.js";
-import { isBridgeManagedMessage } from '../chat/qq-debounce.js';
-import { isHandledActionMessage } from '../chat/action-proposal.js';
-import { recordProjectQuestion, captureProjectAnswer } from "../chat/project-chat.js";
-import { freshDayState, previewState, settleBackfill, isScreenLocked, recordSendState, trackPcPresence } from './tick-state.js';
-import { buildTickRecord } from './tick-record.js';
-import { selectCandidates } from './tick-candidates.js';
-import { prepareTickContext } from './tick-context.js';
-import { draftTickMessage } from './tick-draft.js';
 
 export { tickDueAgreement } from '../chat/due-agreement.js';
 export { qqContinuationEnabled, tickQqContinuation } from '../chat/qq-continuation-tick.js';
@@ -170,7 +166,7 @@ export async function tick({
   const herSayTs = Number(herLine?.ts) || 0;
   const herSay = herSayTs && Math.abs(herSayTs - (Number(ch.lastUserTs) || 0)) <= Number(cfg.rules?.feedback?.replyMatchSec ?? 60) * 1000 ? herLine.text : '';
   const useSim = preview || cfg.dryRun !== false;
-  const repliedCount = settle(st, ch.lastUserTs, now, herSay, {
+  settle(st, ch.lastUserTs, now, herSay, {
     tz,
     cfg,
     channel: cfg.channels?.primary,
@@ -301,25 +297,9 @@ export async function tick({
       //    看不了就不拿这条当由头（换别的，或者这一拍不发）——绝不拿标题装懂。
       //    摘要按 aweme_id 缓存，同一条只看一次；失败也缓存（短 TTL），不会每拍重跑。
       if (topic?.slot === 'forward' && !topic.evidence?.hasContent) {
-        const item = topic.evidence?.item || null;
-        let viewed = null;
-        if (!item) {
-          viewed = { ok: false, reason: 'NO_ITEM_ID' };
-        } else if (preview && cfg.content?.forward?.enabled !== false) {
-          viewed = readVideoCache(item, { cfg, now }) || { ok: false, reason: 'PREVIEW_CACHE_ONLY' };
-        } else if (cfg.content?.forward?.enabled !== false) {
-          try {
-            viewed = await watchVideo(item, {
-              cfg,
-              now,
-              llm: (args) => (gen || llmGenerate)(args),
-            });
-          } catch (e) {
-            viewed = { ok: false, reason: 'VIDEO_ERROR', note: String(e?.message || e).slice(0, 160) };
-          }
-        } else {
-          viewed = { ok: false, reason: 'FORWARD_DISABLED' };
-        }
+        const viewed = await readForwardedVideo({
+          item: topic.evidence?.item, cfg, now, preview, watchVideo, generate: gen || llmGenerate,
+        });
         ctx.forward = viewed;
         if (viewed?.ok) {
           topic = withForwardContent(topic, viewed);
@@ -452,185 +432,10 @@ export async function tick({
     }
   }
 
-  // —— 防重复（第二道）：compose 那几十秒里插件也可能刚回完。
-  //    这里只拦真要发的那一刻，命中就记 skip，配额一律不动。
-  //    桥正发到一半（last-out.json firstAt 有、lastAt=0）也算「正在应」，别插进去。
-  let guardHit = null;
-  if (d.decision === 'send' && (topic?.slot === 'reply' || topic?.slot === 'forward') &&
-      ctx?.her?.lastChannel === channel && bridgeOwnsReply(ctx.her.lastTs)) {
-    d.decision = 'skip';
-    d.reason = 'REPLY_ALREADY_ANSWERED';
-  }
-  if (d.decision === 'send' && (topic?.slot === 'reply' || topic?.slot === 'forward') && cfg.rules?.replyGuard !== false) {
-    const flight = externalInFlight(cfg, now);
-    if (flight) {
-      guardHit = { channel, src: flight.src || 'qq-bridge', ts: flight.firstAt, inFlight: true, count: flight.count };
-    } else {
-      const ob = outboundFor(ctx?.her?.lastChannel, { cfg });
-      if (answeredAlready({ herTs: ctx?.her?.lastTs, out: ob })) guardHit = ob;
-    }
-  }
-
-  if (d.decision === 'send' && topic?.slot === 'noReply' &&
-      (Number(lastHerMessage(cfg)?.ts) || 0) > Number(topic.evidence.at)) {
-    d.decision = 'skip';
-    d.reason = 'FOLLOWUP_CONTEXT_CHANGED';
-  }
-
-  let delivery = null;
-  if (d.decision === 'send' && d.track === 'proactive' && characterRestAt(loadConfig()).asleep) {
-    d.decision = 'skip';
-    d.reason = 'CHARACTER_ASLEEP';
-  }
-  // Recheck after asynchronous drafting in case the user changed the preference meanwhile.
-  let preference = d.decision === 'send' && d.track === 'proactive' && topic
-    ? topicPreferenceMode(useSim ? st : loadState(), topic, Date.now()) : null;
-  if (preference === 'mute_less') {
-    d.decision = 'skip';
-    d.reason = 'TOPIC_PREFERENCE_MUTED';
-  }
-  if (guardHit) {
-    const code = guardHit.inFlight ? 'REPLY_IN_FLIGHT' : 'REPLY_ALREADY_ANSWERED';
-    delivery = { attempted: false, reason: code, channel: guardHit.channel, src: guardHit.src || '' };
-    d.decision = 'skip';
-    d.reason = code;
-    d.guard = { channel: guardHit.channel, src: guardHit.src || '', at: guardHit.ts, herTs: Number(ctx?.her?.lastTs) || 0 };
-  } else if (d.decision === 'skip' && d.reason === 'DATA_UNAVAILABLE' && (chatChanging() || (channel === 'douyin' && !readyDouyinBinding({ readOnly: preview })))) {
-    delivery = { attempted: false, reason: 'CHANNEL_SWITCH_PENDING' };
-    d.reason = 'CHANNEL_SWITCH_PENDING';
-  } else if (d.decision === 'send') {
-    if (chatChanging() || (channel === 'douyin' && !readyDouyinBinding({ readOnly: preview }))) {
-      delivery = { attempted: false, reason: 'CHANNEL_SWITCH_PENDING' };
-      d.decision = 'skip';
-      d.reason = 'CHANNEL_SWITCH_PENDING';
-    } else if (useSim) {
-      delivery = { attempted: false, reason: preview ? 'PREVIEW' : 'DRY_RUN', preview: content?.text || '' };
-    } else if (
-      cfg.send?.enabled !== true ||
-      cfg.channels?.[channel]?.send === false ||
-      (cfg.channels?.primary !== channel && cfg.channels?.[channel]?.enabled === false)
-    ) {
-      delivery = { attempted: false, reason: 'SEND_DISABLED' };
-      d.decision = 'skip';
-      d.reason = 'SEND_DISABLED';
-    } else if (!content?.ok || !content.text) {
-      delivery = { attempted: false, reason: 'NO_CONTENT' };
-      d.decision = 'skip';
-      d.reason = 'NO_CONTENT';
-    } else {
-      const to = peer;
-      let stoppedReason = '';
-      const canDispatch = (sentParts) => {
-        const fresh = loadConfig();
-        if (
-          fresh.enabled === false ||
-          fresh.dryRun !== false ||
-          fresh.send?.enabled !== true ||
-          fresh.channels?.[channel]?.send === false ||
-          (fresh.channels?.primary !== channel && fresh.channels?.[channel]?.enabled === false) ||
-          activeChatChannel(fresh) !== channel ||
-          chatPeer(fresh) !== to ||
-          chatChanging()
-        ) {
-          stoppedReason = 'SEND_DISABLED';
-          return false;
-        }
-        if (d.track === 'proactive') {
-          if (characterRestAt(fresh).asleep) {
-            stoppedReason = 'CHARACTER_ASLEEP';
-            return false;
-          }
-          if (!topic) return true;
-          const current = topicPreferenceMode(loadState(), topic);
-          if (current === 'mute_less') {
-            stoppedReason = 'TOPIC_PREFERENCE_MUTED';
-            return false;
-          }
-          if (sentParts === 0) preference = current;
-        }
-        return true;
-      };
-      // 该拆的拆成几条发（空行分段），首条按她的字数晚几秒，条间留空隙；
-      // 一轮只记一次「开口」，不算几条。
-      const r = await sendChatRound({
-        cfg, to,
-        text: content.text,
-        dryRun: false,
-        now,
-        herAt: Number(ctx?.her?.lastTs) || 0,
-        herChars: String(ctx?.her?.lastText || '').length,
-        split: cfg.send?.split ?? {},
-        timeoutMs: cfg.send?.timeoutMs,
-        actionProposal,
-        canDispatch,
-      });
-      const stoppedByConfig = stoppedReason === 'SEND_DISABLED';
-      const stoppedForRest = stoppedReason === 'CHARACTER_ASLEEP';
-      const stoppedByPreference = !stoppedByConfig && !stoppedForRest && r.reason === 'TOPIC_PREFERENCE_MUTED';
-      const deliveryReason = stoppedReason || r.reason;
-      const delivered = r.ok && !r.dryRun && !(stoppedByConfig && !r.parts);
-      delivery = r.dryRun || ((stoppedByPreference || stoppedForRest || stoppedByConfig) && !r.parts)
-        ? { attempted: false, reason: r.dryRun || stoppedByConfig ? 'SEND_DISABLED' : deliveryReason }
-        : { attempted: true, ok: Boolean(delivered), to, chars: content.text.length, parts: r.parts ?? 1,
-            messageId: r.messageId ?? null, reason: deliveryReason, error: r.ok ? undefined : r.error };
-      // 发失败不能算「今天已经找过她」，否则一次网络抖动就白吃一个配额
-      if (!delivered) {
-        d.decision = 'skip';
-        d.reason = r.dryRun ? 'SEND_DISABLED' : deliveryReason || 'SEND_FAILED';
-      }
-      if (delivered) {
-        d.channel = channel;
-        st.lastRealSendAt = now;
-        notifyExternalMoodMessage({ peer: emotionPeer(cfg), role: 'ai', text: content.text, at: r.sentAt || now, channel, cfg });
-      }
-      if (!r.dryRun && (delivered || r.parts > 0) && d.track === 'proactive') {
-        noteProactive(st, topic, { channel, peer: to, at: r.sentAt || Date.now() });
-        try {
-          noteProactiveForBrushoff({ cfg, peer: to, slot: topic?.slot, text: content.text, at: r.sentAt || Date.now() });
-        } catch { /* ignore */ }
-      }
-      if (delivered && topic?.slot === 'share' && ctx?.self?.exploration && !ctx.self.actionRetry && !ctx.self.loginSite) {
-        try { rememberExplorationShare({ cfg, peer: to, channel, id: topic.evidence?.discoveryId,
-          topic: topic.evidence?.section, at: r.sentAt || Date.now() }); } catch { /* Delivery already succeeded. */ }
-      }
-      if (delivered && (channel === 'douyin' || channel === 'internal')) {
-        recordActionOutbound({ peer, proposal: actionProposal, firstAt: r.firstAt, sentAt: r.sentAt, cfg });
-        if (shouldUseBuiltinEmotion(cfg, r.sentAt || now)) appendEmotionInbox({ user: emotionPeer(cfg), role: 'ai', text: content.text, t: r.sentAt });
-      }
-      // 真发出去了才记待回：dryRun 与失败都不算，否则反馈会被假数据污染
-      if (delivered && topic?.slot === 'projectCheckIn') recordProjectQuestion(cfg, st, Date.now());
-      if (delivered && topic?.slot === 'agreement' && topic.evidence?.id) {
-        try { markAgreementFollowedUp(topic.evidence.id, cfg, r.sentAt || Date.now()); } catch { /* ignore */ }
-      }
-      if (delivered && topic?.slot && topic.slot !== 'projectCheckIn') {
-        // 测试期（rules.feedback.testMode）：记一条「发过」，但**不计入接住率**——
-        // 插件没完工之前她的沉默不是「没接住」，是还没改好。
-        const options = {
-          test: cfg.rules?.feedback?.testMode === true,
-          channel,
-          sentAt: r.sentAt || Date.now(),
-          expect: preference !== 'allow_silent' && !stoppedByPreference,
-          ctx: contextFeatures({ slot: topic.slot, now, tz, activity, idleSec, locked: isScreenLocked(sys), pc: { event: pcEvent }, cfg }),
-        };
-        noteSent(st, topic.slot, now, content.text, options);
-        if (topic.slot === 'chitchat') noteChitchatSent(st, now, tz, content.text, topic.evidence?.seedId, options);
-        st.content ||= {};
-        if (topic.slot === 'agenda') {
-          if (topic.evidence?.kind === 'early') st.content.lastAgendaNight = topic.evidence.nightKey;
-          if (topic.evidence?.kind === 'soon') st.content.lastAgendaSoon = topic.evidence.key;
-        }
-        // 考试按场去重：同一场只提一次（改了时间/科目就是新的一场）
-        if (topic.slot === 'examSoon') st.content.lastExamSoon = topic.evidence?.key;
-        if (topic.slot === 'examReview') st.content.lastExamReview = topic.evidence?.key;
-        // 追问：同一条（同一条消息 / 同一个视频）只问一次
-        if (topic.slot === 'noReply') st.content.lastNoReplyFor = topic.evidence?.key;
-        // 外部扩展由头：按 dedupKey 去重
-        if (topic.evidence?.external && topic.evidence?.dedupKey) {
-          st.content.extTopicDedup = { ...(st.content.extTopicDedup || {}), [topic.slot]: topic.evidence.dedupKey };
-        }
-      }
-    }
-  }
+  const delivery = await deliverTick({
+    cfg, st, d, ctx, topic, content, actionProposal, peer, channel, now, useSim, preview,
+    bridgeOwnsReply, activity, idleSec, sys, pcEvent, tz,
+  });
 
   // —— 阶段 4：judge 预演。护栏拦下的拍子按比例再问模型一次，只记不发。
   //    不进 feedback：她没真收到，记进接住率就是假的。dryRun 不跑（本来就不发，还烧调用）。
