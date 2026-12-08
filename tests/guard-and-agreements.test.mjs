@@ -7,6 +7,7 @@ import path from 'node:path';
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'drop-by-guard-agree-'));
 process.env.PG_CONFIG_PATH = path.join(tmp, 'config.json');
 process.env.PG_CHAT_DATA_DIR = path.join(tmp, 'data');
+process.env.PG_DSH_HOME = tmp;
 process.env.PG_STATE_PATH = path.join(tmp, 'state.json');
 process.env.PG_LOG_DIR = path.join(tmp, 'logs');
 test.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
@@ -248,6 +249,13 @@ test('buildReplyContext：仅在本轮提醒实际落盘后注入防重复 DSH �
   const firstQuestion = await buildReplyContext(dummyCtx, { ...unclear, observed: true });
   assert.match(firstQuestion, /大概几点提醒你/);
   assert.doesNotMatch(firstQuestion, /小本本已接管/);
+  // Only replaying the original request can retry an aborted reply.
+  assert.match(await buildReplyContext(dummyCtx, { ...unclear, observed: true }), /大概几点提醒你/);
+  assert.doesNotMatch(await buildReplyContext(dummyCtx, { ...input, text: '还有件事', observed: true }), /大概几点提醒你/);
+  fs.mkdirSync(path.join(tmp, 'qq-bridge'), { recursive: true });
+  fs.writeFileSync(path.join(tmp, 'qq-bridge', 'last-out.json'), JSON.stringify({
+    peer, firstAt: now, lastAt: now, count: 1, text: '「拿快递」大概几点提醒你呀？',
+  }));
   assert.doesNotMatch(await buildReplyContext(dummyCtx, { ...unclear, observed: true }), /大概几点提醒你/);
 
   const savedInput = { ...input, at: now - 1000 };

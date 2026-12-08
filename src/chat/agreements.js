@@ -6,6 +6,6 @@ export {
 } from './agreement-lifecycle.js';
 export {
   flushAgreementIntake, hasRecordedAgreement, hasRecordedReminder, isAgreementReminderRequest,
-  observeAgreement, takeTimeQuestion,
+  observeAgreement, prepareTimeQuestion, confirmTimeQuestion,
 } from './agreement-intake.js';
 export { handleAgreementChatCommand, handleAgreementChatCommandWithLlm } from './agreement-commands.js';

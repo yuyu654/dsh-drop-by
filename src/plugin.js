@@ -28,7 +28,7 @@ import { observeDeliveredReply } from './chat/post-reply-observer.js';
 import path from 'node:path';
 import { loadConfig, CONFIG_PATH } from './settings/config.js';
 import { tick, tickDueAgreement, tickQqContinuation, qqContinuationEnabled } from './decision/engine.js';
-import { dueAgreement, flushAgreementIntake, pruneAgreements } from './chat/agreements.js';
+import { confirmTimeQuestion, dueAgreement, flushAgreementIntake, pruneAgreements } from './chat/agreements.js';
 import { createQqContinuation } from './chat/qq-continuation.js';
 import { createCompactChatTools } from './chat/compact-chat-tools.js';
 import { characterRestAt } from './decision/character-rest.js';
@@ -122,7 +122,7 @@ export function apply(ctx, config = {}) {
     },
     async prepare({ cfg, peer, text, at, items }) {
       const context = await buildReplyContext(ctx, { cfg, peer, kind: 'private', text, at, bridgeText: items.at(-1)?.text,
-        messageTimes: items.map(item => item.ts), directionTurns: items.slice(0, -1), observed: true });
+        messageTimes: items.map(item => item.ts), burstMessages: items.map(item => ({ text: item.text, at: item.ts })), directionTurns: items.slice(0, -1), observed: true });
       const clip = items.findLast(item => item.item);
       let video = '';
       if (clip && cfg.content?.forward?.enabled !== false) {
@@ -138,7 +138,11 @@ export function apply(ctx, config = {}) {
         '只回复本次抖音私信正文。直接输出给联系人的正文，发送由宿主完成。不要调用外部聊天发送工具。没有视频证据时不要声称看过。',
         '</external_reply_context>'].filter(Boolean).join('\n');
     },
-    onSent: ({ cfg, text, at }) => {
+    onSent: ({ cfg, peer, text, at }) => {
+      if (cfg.agreements?.enabled === true) {
+        try { confirmTimeQuestion(cfg, { channel: 'douyin', peer }, { peer, source: 'reply', text, lastAt: at, count: 1 }); }
+        catch (error) { log.warn('抖音提醒追问回执：' + error.message); }
+      }
       if (shouldUseBuiltinEmotion(cfg, at)) appendEmotionInbox({ user: emotionPeer(cfg), role: 'ai', text, t: at });
       notifyExternalMoodMessage({ peer: emotionPeer(cfg), role: 'ai', text, at, channel: 'douyin', cfg });
     },
@@ -291,8 +295,9 @@ export function apply(ctx, config = {}) {
     pruneAgreements(cfg, now);
     const source = { channel: activeChatChannel(cfg), peer: chatPeer(cfg) };
     if (!source.peer || !canReadChat(cfg) || chatChanging() || inQuiet(now, cfg.quietHours, cfg.timezone)) return false;
+    const { incoming, outgoing } = chatDialogue(cfg);
+    confirmTimeQuestion(cfg, source, outgoing, now);
     if (source.channel === 'qq') {
-      const { incoming } = chatDialogue(cfg);
       const key = [incoming.peer, incoming.ts, incoming.text].join(':');
       const age = now - incoming.ts;
       if (key !== lastQuickInbound && incoming.kind === 'private' && incoming.peer === source.peer && incoming.observedAt &&

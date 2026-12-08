@@ -247,7 +247,7 @@ test('规格6：连续远期明确提醒均走即时抽取不排慢队列，且�
 });
 
 test('模糊托付只问一次，同一会话补充具体时间后才生成提醒', async () => {
-  const { takeTimeQuestion } = await import('../src/chat/agreements.js');
+  const { prepareTimeQuestion, confirmTimeQuestion } = await import('../src/chat/agreements.js');
   writeChatData('agreements', { items: [] });
   const at = abs('2026-12-07T10:00:00');
   const source = { peer: 'clarification', channel: 'internal' };
@@ -258,12 +258,26 @@ test('模糊托付只问一次，同一会话补充具体时间后才生成提�
   assert.equal(listAgreements(cfg, at).length, 0);
   assert.equal(dueAgreement(cfg, at + 600000, source), null);
   assert.equal(followUpAgreementCandidate(cfg, at + 600000, source), null);
-  assert.equal(await takeTimeQuestion(input, at), '拿快递');
-  assert.equal(await takeTimeQuestion(input, at), '');
+  const question = await prepareTimeQuestion(input, at);
+  assert.match(question, /拿快递.*几点/u);
+  const restarted = await import('../src/chat/agreement-intake.js?restart');
+  assert.equal(await restarted.prepareTimeQuestion(input, at), question);
+  const sent = { peer: source.peer, text: question, source: 'reply', lastAt: at + 1000, count: 1 };
+  const confirm = receipt => confirmTimeQuestion(cfg, source, receipt, at + 1000);
+  assert.equal(confirm({ ...sent, count: 0 }), false);
+  assert.equal(confirm({ ...sent, lastAt: 0 }), false);
+  assert.equal(confirm({ ...sent, text: '知道啦。' }), false);
+  assert.equal(confirm({ ...sent, peer: 'other' }), false);
+  assert.equal(confirm({ ...sent, source: 'companion' }), false);
+  assert.equal(confirm(sent), true);
+  assert.equal(confirm(sent), false);
+  assert.equal(await restarted.prepareTimeQuestion(input, at + 1000), '');
+  assert.equal(listActiveAgreements(cfg, at + 1000)[0].askedAt, sent.lastAt);
   const answer = '十分钟后吧';
   const generate = mockExtract('拿快递', '十分钟后', answer, { kind: 'exact', offsetMin: 10, clarifyId: waiting.id });
   const reply = { ...input, at: at + 2000, now: at + 2000, text: answer, generate };
   assert.deepEqual(await observeAgreement({ ...reply, peer: 'other' }), []);
+  assert.deepEqual(await observeAgreement({ ...reply, at: at + 100 }), []);
   const [saved] = await observeAgreement(reply);
   assert.equal(saved.title, '拿快递');
   assert.equal(saved.explicit, true);

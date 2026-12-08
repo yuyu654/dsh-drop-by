@@ -18,16 +18,43 @@ async function waitForExtraction(key) {
   while ((job = activeExtractions.get(key))) await job;
 }
 
-export async function takeTimeQuestion(input, now = Date.now()) {
+export async function prepareTimeQuestion(input, now = Date.now()) {
   const key = inputKey(input);
   await waitForExtraction(key);
   const opts = options(input.cfg);
   const { live } = read(now, opts, input.cfg);
-  const items = live.filter(item => awaitingTime(item) && item.requestKey === key && !item.askedAt);
-  if (!items.length) return '';
-  for (const item of items) item.askedAt = now;
+  const item = live.find(row => awaitingTime(row) && !row.askedAt && sourceMatches(row, input) &&
+    row.requestKey === key);
+  if (!item) return '';
+  if (!item.questionPreparedAt) {
+    item.questionPreparedAt = now;
+    write(live, opts);
+  }
+  return timeQuestionText(item.title);
+}
+
+function timeQuestionText(title) {
+  return '「' + title + '」大概几点提醒你呀？';
+}
+
+// Reconcile only a completed reply from this peer. Preparation survives a restart
+// so an aborted generation leaves the reminder available if the same inbound message is replayed.
+export function confirmTimeQuestion(cfg, source, outgoing, now = Date.now()) {
+  if (!source?.peer || !source.channel || !outgoing?.lastAt || outgoing.lastAt > now ||
+      outgoing.count <= 0 || !Number.isFinite(outgoing.count) || outgoing.peer !== String(source.peer) ||
+      (source.channel !== 'qq' && outgoing.source !== 'reply') || typeof outgoing.text !== 'string') return false;
+  const normalize = text => text.normalize('NFKC').replace(/[「」“”"'\s]/gu, '');
+  const reply = normalize(outgoing.text);
+  if (!reply.includes('大概几点提醒你呀?')) return false;
+  const opts = options(cfg);
+  const { live } = read(now, opts, cfg);
+  const item = live.find(row => awaitingTime(row) && !row.askedAt && sourceMatches(row, source) &&
+    row.questionPreparedAt && row.questionPreparedAt <= outgoing.lastAt &&
+    reply.split(/[。！!？?\n]/u).some(sentence => sentence === normalize(timeQuestionText(row.title)).slice(0, -1)));
+  if (!item) return false;
+  item.askedAt = outgoing.lastAt;
   write(live, opts);
-  return items.map(item => item.title).join('、');
+  return true;
 }
 
 export async function hasRecordedReminder(input) {
@@ -86,7 +113,7 @@ export async function flushAgreementIntake(cfg, now = Date.now(), source) {
   return extract(inputs, cfg, now, inputs.at(-1).generate);
 }
 
-export async function observeAgreement({ cfg, text, at, now = Date.now(), peer, channel, generate, timingOnly = false, recentTurns = [] }) {
+export async function observeAgreement({ cfg, text, at, observedAt, now = Date.now(), peer, channel, generate, timingOnly = false, recentTurns = [] }) {
   const opts = options(cfg);
   if (!opts.enabled || typeof generate !== 'function' || !peer || !['qq', 'douyin', 'internal'].includes(channel) ||
       typeof text !== 'string' || at > now || now - at > bounded(opts, 'expireHours', 1, 168) * 60 * MIN) return [];
@@ -105,7 +132,7 @@ export async function observeAgreement({ cfg, text, at, now = Date.now(), peer, 
   if (bucket.seen.has(key) || activeExtractions.has(key)) return [];
   bucket.seen.set(key, now);
   while (bucket.seen.size > limit(opts) * 4) bucket.seen.delete(bucket.seen.keys().next().value);
-  const input = { text, at, peer, channel, generate, recentTurns };
+  const input = { text, at, observedAt, peer, channel, generate, recentTurns };
   if (immediate) return extract([input], cfg, now, generate);
   bucket.queue.push(input);
   bucket.queue = bucket.queue.slice(-limit(opts));
