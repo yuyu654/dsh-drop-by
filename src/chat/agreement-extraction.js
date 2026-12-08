@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { dayKey, hhmm } from '../settings/time.js';
 import { agreementOptions as options, bounded, captureText, resolveAgreementTime, zoneOf } from './agreement-time.js';
-import { activeItem, awaitingTime, deliveryWindow, expiry, limit, listActiveAgreements, normTitle, read, sourceKey, sourceMatches, write } from './agreement-lifecycle.js';
+import { activeItem, awaitingTime, deliveryWindow, expiry, limit, listActiveAgreements, normTitle, occupiesSlot, read, sourceKey, sourceMatches, write } from './agreement-lifecycle.js';
 
 const MIN = 60_000;
 const explicitReminder = /(?:提醒(?:一下)?我|(?:到点|准时|记得|别忘了?|不要忘了?)(?:叫|喊|提醒|通知)我|(?:帮我|给我)?(?:设|定|记)(?:个)?.{0,16}(?:提醒|闹钟|定时)|(?:闹钟|定时).{0,6}(?:叫|喊|提醒|通知)我|改(?:成|到).{0,16}(?:提醒|叫|喊|通知)我)/u;
@@ -27,14 +27,18 @@ function parseExtraction(answer, inputs, now, opts, cfg, existing) {
   if (!Array.isArray(data?.items)) throw new Error('Invalid agreement extraction response');
   const allowedKeys = new Set(['index', 'anchor', 'title', 'quote', 'kind', 'offsetMin', 'targetDate', 'localTime', 'replaceId', 'clarifyId', 'explicit']);
   const zone = zoneOf(cfg);
-  return data.items.slice(0, limit(opts)).flatMap(row => {
+  return data.items.flatMap(row => {
     if (!row || typeof row !== 'object' || !Number.isInteger(row.index)) return [];
     const keys = Object.keys(row);
     if (!keys.every((k) => allowedKeys.has(k))) return [];
     const input = inputs[row.index];
-    const prior = row.clarifyId && existing.find(item => item.id === row.clarifyId && awaitingTime(item) && item.askedAt && item.createdAt < input?.at && item.title === row.title);
+    if (!input) return [];
+    const answeredAfter = askedAt => input.at > askedAt || (input.channel === 'qq' &&
+      input.at === Math.floor(askedAt / 1000) * 1000 && input.observedAt > askedAt);
+    const prior = row.clarifyId && existing.find(item => item.id === row.clarifyId && awaitingTime(item) &&
+      item.askedAt && answeredAfter(item.askedAt) && item.title === row.title);
     if (row.clarifyId && (!prior || row.kind !== 'exact')) return [];
-    if (!input || typeof row.anchor !== 'string' || !row.anchor.trim() || typeof row.title !== 'string') return [];
+    if (typeof row.anchor !== 'string' || !row.anchor.trim() || typeof row.title !== 'string') return [];
     const quote = eligibleQuote(input.text, row, prior);
     if (!quote) return [];
     const title = row.title.trim();
@@ -104,38 +108,50 @@ export async function extractAndSave(inputs, cfg, now, generate) {
   if (!rows.length) return [];
   const { live, clearedAtBySource } = read(now, opts, cfg);
   const known = new Set(live.map(x => x.id));
-  const replaceById = new Map();
-  const fresh = rows.filter(item => {
-    if (known.has(item.id)) return false;
-    if (item.clarifyId && !live.some(row => row.id === item.clarifyId && awaitingTime(row))) return false;
-    const srcKey = item.channel && item.peer ? sourceKey(item) : '';
-    const clearedAt = srcKey ? Number(clearedAtBySource[srcKey]) || 0 : 0;
-    const originAt = Math.min(Number(item.createdAt) || now, now);
-    if (clearedAt > 0 && originAt <= clearedAt) return false;
-    known.add(item.id);
-    if (item.clarifyId) replaceById.set(item.clarifyId, item);
-    if (item.explicit && item.replaceId) replaceById.set(item.replaceId, item);
-    return true;
-  }).map(({ replaceId, clarifyId, ...cleanItem }) => cleanItem);
-  // 若用户明确改期为新的明确提醒，划掉同源被替换的旧待办
-  for (const row of live) {
-    const replacer = replaceById.get(row.id);
-    if (activeItem(row) && replacer && sourceMatches(row, replacer)) {
-      row.status = 'dismissed';
-      row.closedAt = now;
-    }
+  const requests = new Map();
+  for (const item of rows) {
+    if (!requests.has(item.requestKey)) requests.set(item.requestKey, []);
+    requests.get(item.requestKey).push(item);
   }
-  // 兜底：同源出现「改成...提醒我」且未传 replaceId 时，按同名或最近一条活跃待办划掉旧条目
-  for (const item of fresh) {
-    const srcInput = inputs.find((x) => inputKey(x) === item.requestKey);
-    if (item.explicit && srcInput && rescheduleHint.test(srcInput.text) && !replaceById.size) {
-      const samePeer = live.filter((row) => activeItem(row) && sourceMatches(row, item) && row.id !== item.id);
-      const sameTitle = samePeer.find((row) => normTitle(row.title) === normTitle(item.title));
-      const targetOld = sameTitle || (samePeer.length === 1 ? samePeer[0] : null);
-      if (targetOld) {
-        targetOld.status = 'dismissed';
-        targetOld.closedAt = now;
+  let occupied = live.filter(occupiesSlot).length;
+  const fresh = [];
+  for (const input of inputs) {
+    const candidates = requests.get(inputKey(input));
+    if (!candidates || input.at <= (Number(clearedAtBySource[sourceKey(input)]) || 0)) continue;
+    const additions = new Map();
+    const targets = new Set();
+    const samePeer = live.filter(row => activeItem(row) && sourceMatches(row, input));
+    let stale = false;
+    for (const item of candidates) {
+      if (known.has(item.id) || additions.has(item.id)) continue;
+      const targetId = item.clarifyId || (item.explicit && item.replaceId);
+      let target;
+      if (targetId) {
+        target = samePeer.find(row => row.id === targetId);
+        if (!target || (item.clarifyId && !awaitingTime(target)) || targets.has(target)) {
+          stale = true;
+          break;
+        }
+      } else if (item.explicit && rescheduleHint.test(input.text)) {
+        const matching = samePeer.filter(row => normTitle(row.title) === normTitle(item.title));
+        target = matching.length === 1 ? matching[0] : samePeer.length === 1 ? samePeer[0] : null;
+        if (targets.has(target)) target = null;
       }
+      if (target) targets.add(target);
+      const { replaceId, clarifyId, ...cleanItem } = item;
+      additions.set(item.id, cleanItem);
+    }
+    // One chat reply acknowledges the whole request. Admit its changes together.
+    const growth = additions.size - targets.size;
+    if (stale || (growth > 0 && occupied + growth > limit(opts))) continue;
+    for (const target of targets) {
+      target.status = 'dismissed';
+      target.closedAt = now;
+    }
+    occupied += growth;
+    for (const [id, item] of additions) {
+      known.add(id);
+      fresh.push(item);
     }
   }
   if (fresh.length) write([...live, ...fresh], opts, clearedAtBySource);

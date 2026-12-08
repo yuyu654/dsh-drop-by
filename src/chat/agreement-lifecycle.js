@@ -10,6 +10,7 @@ export const limit = opts => bounded(opts, 'maxItems', 1, 24);
 const pending = item => item?.status === 'pending';
 export const awaitingTime = item => item?.status === 'awaiting_time';
 export const activeItem = item => pending(item) || awaitingTime(item) || item?.status === 'followed_up';
+export const occupiesSlot = item => activeItem(item) || item?.status === 'claimed' || (item?.status === 'delivery_unknown' && Boolean(item.claimPid));
 export const expiry = (item, opts, cfg) => {
   if (awaitingTime(item)) return item.createdAt + DAY_MS;
   if (item.status === 'followed_up' && Number.isFinite(item.followedUpAt)) {
@@ -30,23 +31,37 @@ export const normTitle = (s) => String(s || '').normalize('NFKC').toLowerCase().
 export const sourceMatches = (item, { peer, channel } = {}) =>
   (!peer || item.peer === String(peer)) && (!channel || item.channel === channel);
 
+// A reservation precedes any transport call. Only that phase is safe to
+// reclaim when its owner exits. A legacy claim has no such guarantee.
+function recoverAbandonedClaim(item) {
+  if (!item || !['claimed', 'delivery_unknown'].includes(item.status) || !Number.isSafeInteger(item.claimPid) || item.claimPid <= 0) return item;
+  try {
+    process.kill(item.claimPid, 0);
+    return item;
+  } catch (error) {
+    if (error.code !== 'ESRCH') return item;
+    const { claimPid, ...rest } = item;
+    return item.status === 'claimed' ? { ...rest, status: 'pending' } : rest;
+  }
+}
+
 export function read(now, opts, cfg) {
   const stored = readChatData(FILE);
   const rows = Array.isArray(stored?.items) ? stored.items : [];
   const clearedAtBySource = stored?.clearedAtBySource && typeof stored.clearedAtBySource === 'object'
     ? { ...stored.clearedAtBySource } : {};
-  return { rows, live: rows.filter(item => item && expiry(item, opts, cfg) > now), clearedAtBySource };
+  return { rows, live: rows.filter(item => item && expiry(item, opts, cfg) > now).map(recoverAbandonedClaim), clearedAtBySource };
 }
 
 export function write(rows, opts, clearedAtBySource = null) {
-  const open = rows.filter(activeItem).sort((a, b) => Number(b.explicit) - Number(a.explicit) || (a.dueAt || a.createdAt || 0) - (b.dueAt || b.createdAt || 0));
-  const closed = rows.filter(item => !activeItem(item)).sort((a, b) => (b.closedAt || 0) - (a.closedAt || 0));
+  const open = rows.filter(occupiesSlot).sort((a, b) => Number(b.explicit) - Number(a.explicit) || (a.dueAt || a.createdAt || 0) - (b.dueAt || b.createdAt || 0));
+  const closed = rows.filter(item => !occupiesSlot(item)).sort((a, b) => (b.closedAt || 0) - (a.closedAt || 0));
   const prevCleared = clearedAtBySource ?? (() => {
     const stored = readChatData(FILE);
     return stored?.clearedAtBySource && typeof stored.clearedAtBySource === 'object' ? stored.clearedAtBySource : {};
   })();
   writeChatData(FILE, {
-    items: [...open.slice(0, limit(opts)), ...closed.slice(0, limit(opts) * 4)],
+    items: [...open, ...closed.slice(0, limit(opts) * 4)],
     ...(Object.keys(prevCleared).length ? { clearedAtBySource: prevCleared } : {}),
   });
 }
@@ -54,19 +69,19 @@ export function write(rows, opts, clearedAtBySource = null) {
 export function pruneAgreements(cfg, now = Date.now()) {
   const opts = options(cfg);
   const { rows, live } = read(now, opts, cfg);
-  const open = live.filter(activeItem).length;
+  const open = live.filter(occupiesSlot).length;
   const n = limit(opts);
-  if (rows.length !== live.length || open > n || live.length - open > n * 4) write(live, opts);
+  if (rows.length !== live.length || live.length - open > n * 4) write(live, opts);
 }
 
 export function listAgreements(cfg, now = Date.now()) {
   const opts = options(cfg);
-  return read(now, opts, cfg).live.filter(pending).slice(0, limit(opts)).sort((a, b) => (a.dueAt || a.createdAt || 0) - (b.dueAt || b.createdAt || 0));
+  return read(now, opts, cfg).live.filter(pending).sort((a, b) => (a.dueAt || a.createdAt || 0) - (b.dueAt || b.createdAt || 0));
 }
 
 export function listActiveAgreements(cfg, now = Date.now()) {
   const opts = options(cfg);
-  return read(now, opts, cfg).live.filter(activeItem).slice(0, limit(opts)).sort((a, b) => (a.dueAt || a.createdAt || 0) - (b.dueAt || b.createdAt || 0));
+  return read(now, opts, cfg).live.filter(activeItem).sort((a, b) => (a.dueAt || a.createdAt || 0) - (b.dueAt || b.createdAt || 0));
 }
 
 function isFollowUpOnly(item) {
@@ -130,17 +145,43 @@ export const markAgreementFollowedUp = (id, cfg, now = Date.now()) =>
   transition(id, cfg, now, (item) => pending(item) && !item.followedUpAt, 'followed_up', (item) => {
     item.followedUpAt = now;
   });
+const ownedClaim = item => item.claimPid === process.pid &&
+  (item.status === 'claimed' || item.status === 'delivery_unknown');
+
 export const claimAgreement = (id, cfg, now = Date.now(), source) =>
-  transition(id, cfg, now, (item, opts) => opts.enabled && canDeliver(item, opts, now, source, cfg), 'claimed');
-export const releaseAgreement = (id, cfg, now = Date.now()) =>
-  transition(id, cfg, now, item => item.status === 'claimed', 'pending', (item) => { delete item.closedAt; });
-export const markAgreementSent = (id, cfg, now = Date.now()) =>
-  transition(id, cfg, now, item => item.status === 'claimed', 'sent');
+  transition(id, cfg, now, (item, opts) => opts.enabled && canDeliver(item, opts, now, source, cfg), 'claimed',
+    item => { item.claimPid = process.pid; });
+
 export const agreementStillClaimed = (id, cfg, now, source) => {
   const opts = options(cfg);
   return opts.enabled && read(now, opts, cfg).live.some(item =>
-    item.id === id && item.status === 'claimed' && canDeliver({ ...item, status: 'pending' }, opts, now, source, cfg));
+    item.id === id && ownedClaim(item) && canDeliver({ ...item, status: 'pending' }, opts, now, source, cfg));
 };
+
+// Persist the handoff before the transport can have an external side effect.
+// A crash from here on leaves an unknown outcome, never a confirmed send.
+export const beginAgreementDispatch = (id, cfg, now, source) =>
+  transition(id, cfg, now, (item, opts) => opts.enabled && ownedClaim(item) && item.status === 'claimed' &&
+    canDeliver({ ...item, status: 'pending' }, opts, now, source, cfg), 'delivery_unknown',
+    item => { item.dispatchStartedAt = now; });
+
+export const releaseAgreement = (id, cfg, now = Date.now()) =>
+  transition(id, cfg, now, ownedClaim, 'pending', item => {
+    delete item.claimPid;
+    delete item.dispatchStartedAt;
+  });
+
+export const finishUnknownDispatch = (id, cfg, now) =>
+  transition(id, cfg, now, item => ownedClaim(item) && item.status === 'delivery_unknown', 'delivery_unknown', item => {
+    delete item.claimPid;
+    item.closedAt = now;
+  });
+
+export const markAgreementSent = (id, cfg, now = Date.now()) =>
+  transition(id, cfg, now, ownedClaim, 'sent', item => {
+    delete item.claimPid;
+    item.closedAt = now;
+  });
 
 export function agreementMessage(item) {
   if (!item.explicit) return '你提到的「' + item.title + '」，后来怎么样？';
